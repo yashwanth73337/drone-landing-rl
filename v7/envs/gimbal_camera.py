@@ -24,11 +24,21 @@ Marker reading: the V6 code (pad_board.measure) is reused. It needs the camera a
 the BODY frame (axis_b, up_b); a gimbal camera's body-frame axes change with every lean,
 so render() and pose_world() update them for the attitude of that frame, and
 measure_gimbal() corrects the mount position (V6 assumed its own fixed OFFSET_B).
+
+R1 (26 Nov 2026, rebuild "rb", decided 25 Nov): the LENS is a setting of this camera:
+lens_deg = horizontal field of view (default 90 = V6/Shin, so every earlier run is the same;
+the rebuild uses 120, an ASSUMPTION until the lab camera is measured). Same 512 x 320 picture;
+the vertical view follows (90 -> 64 deg, 120 -> 94.5 deg); fx = fy = (512 / 2) / tan(lens / 2)
+(90: 256 px, 120: 148 px). set_lens() changes it between frames (the world chooses starts
+with the old 90 deg lens, then switches; world_v7.py). set_lens(lens, size=(w, h)) can also
+change the picture size (R2 candidate "w70hr": 768 x 480, so the wide lens keeps fx ~222 px and
+the far reading range); the network still gets the picture shrunk to 256 x 160.
 """
+import pybullet as p
 import numpy as np
 
 from v6_drop.envs import pad_board as PB
-from v6_drop.envs.camera import OFFSET_B, Camera
+from v6_drop.envs.camera import FAR, HFOV_DEG, NEAR, OFFSET_B, Camera, vfov_deg
 
 PITCH_DEG = 60.0                          # below the horizon (default; 45 = S2 option)
 MOUNT_B = np.array([0.15, 0.0, -0.10])    # m, body frame, ASSUMED (chosen in S1c so the
@@ -43,11 +53,27 @@ def heading(R):
 class GimbalCamera(Camera):
     """Camera that keeps a fixed angle below the horizon and follows the drone's yaw."""
 
-    def __init__(self, client, pitch_deg=PITCH_DEG, mount_b=MOUNT_B, **kw):
+    def __init__(self, client, pitch_deg=PITCH_DEG, mount_b=MOUNT_B, lens_deg=HFOV_DEG, size=None, **kw):
         super().__init__(client, **kw)
         self.pitch_deg = float(pitch_deg)
         self.mount_b = np.asarray(mount_b, float)
         self._a = np.radians(self.pitch_deg)
+        self.lens_deg = float(HFOV_DEG)
+        if float(lens_deg) != float(HFOV_DEG) or (size is not None and tuple(size) != (self.w, self.h)):
+            self.set_lens(lens_deg, size)
+
+    def set_lens(self, lens_deg, size=None):
+        """Horizontal field of view [deg] (and picture size (w, h)) from the next frame
+        (projection, fx, fy, vfov, image centre)."""
+        assert 30.0 <= float(lens_deg) <= 150.0, lens_deg
+        if size is not None:
+            self.w, self.h = int(size[0]), int(size[1])
+            self.cx, self.cy = self.w / 2, self.h / 2
+        self.lens_deg = float(lens_deg)
+        self.vfov = vfov_deg(self.w, self.h, self.lens_deg)
+        self.proj = p.computeProjectionMatrixFOV(self.vfov, self.w / self.h, NEAR, FAR)
+        self.fx = (self.w / 2) / np.tan(np.radians(self.lens_deg) / 2)
+        self.fy = (self.h / 2) / np.tan(np.radians(self.vfov) / 2)
 
     def set_pitch(self, pitch_deg):
         """Tilt the gimbal: the camera looks pitch_deg below the horizon from the next frame."""

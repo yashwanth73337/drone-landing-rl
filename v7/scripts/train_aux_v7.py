@@ -27,6 +27,16 @@ AUX_W 0.1 (default; a guess): the move loss is ~0.006 at the end of training, th
 loss starts near ~0.3 and should fall to ~0.01 to 0.05, so 0.1 keeps it in the same range.
 The log reports the helper errors in metres and m/s on validation steps.
 
+R1 (26 Nov 2026, rebuild): with data built by build_data_v7 that has "padacc" (setup rb), the
+helper predicts 11 numbers: priv (8) + padacc (3: pad acceleration in the body frame x, y and
+the pad's turn rate, scaled by 2 m/s^2, 2 m/s^2, 0.5 rad/s), so the memory learns to notice
+the pad braking and turning (24 of T2's lost flights began with corner braking). Without
+padacc: exactly the old 8. The data parts must share one setup; the checkpoint stores it
+(setup, aux_dim); --init with another setup is refused. A helper head of another size in
+--init is not loaded (a new head starts). --blind-mask uses the recorded camera reading
+("seen") when the data has it.
+  BC from scratch (rb):  ... --name rb_bc --data v7/results/rb/bc_data --epochs 20
+
 Run (repo root; charger in; performance mode), e.g. round 3 data, from dagger_p60v_r3:
   nohup python -m v7.scripts.train_aux_v7 --name dagger_p60v_r3aux --init v7/results/runs/dagger_p60v_r3/last.pt \\
         --epochs 8 --blind-mask 3 --data v7/results/p60v/bc_data v7/results/p60v/dagger_data/r1 \\
@@ -56,14 +66,23 @@ PRIV_DIM = 8
 # priv scales (landing_env_v7.priv_scale with v_max 9): back to metres and m/s for the log
 PRIV_UNITS = np.array([5, 5, 5, 5, 5, 5, 9, 5], dtype=np.float64)
 AUX_NAMES = ("pos x", "pos y", "pos z", "vel x", "vel y", "vel z", "pad speed", "height")
+PADACC_UNITS = np.array([2.0, 2.0, 0.5])          # R1: landing_env_v7.PADACC_SCALE
+PADACC_NAMES = ("pad acc x", "pad acc y", "turn rate")
+
+
+def aux_target(b):
+    """Helper targets: priv (8), plus padacc (3) when the data has it (R1)."""
+    t = b["priv"].float()
+    return torch.cat([t, b["padacc"].float()], dim=-1) if "padacc" in b else t
 
 
 class AuxHead(nn.Module):
-    """Memory features (T, B, size) -> predicted priv (T, B, 8). Training only."""
+    """Memory features (T, B, size) -> predicted helper targets (T, B, dim). Training only."""
 
-    def __init__(self, size=256):
+    def __init__(self, size=256, dim=PRIV_DIM):
         super().__init__()
-        self.net = nn.Sequential(nn.Linear(size, 128), nn.ELU(), nn.Linear(128, PRIV_DIM))
+        self.dim = int(dim)
+        self.net = nn.Sequential(nn.Linear(size, 128), nn.ELU(), nn.Linear(128, self.dim))
 
     def forward(self, feats):
         return self.net(feats)
@@ -83,7 +102,7 @@ def losses_aux(model, aux, b, amp, device, low_weight=1.0):
     y = b["drop"].float()
     w = torch.where(y > 0.5, torch.full_like(y, B6.DROP_WEIGHT), torch.ones_like(y))
     l_drop = (F.binary_cross_entropy_with_logits(logit, y, reduction="none") * w * m).sum() / n
-    err = pred - b["priv"].float()
+    err = pred - aux_target(b)
     l_aux = ((err ** 2).mean(-1) * m).sum() / n
     stats = dict(move_abs=((move - b["move"]).abs() * m.unsqueeze(-1)).sum((0, 1)).detach(),
                  n=n.detach(), drops=(y * m).sum().detach(),
@@ -123,7 +142,10 @@ def run_epoch(model, aux, demos, split, rng, bs, device, amp, aux_w, opt=None, l
                loss_aux=tot["aux"] / tot["n"])
     aux_abs = acc.pop("aux_abs").detach().cpu().numpy() / max(float(acc["n"].item()), 1.0)
     out.update(B6.summarize(acc))
-    for name, v in zip(AUX_NAMES, aux_abs * PRIV_UNITS):
+    names, units = AUX_NAMES, PRIV_UNITS
+    if len(aux_abs) > PRIV_DIM:
+        names, units = AUX_NAMES + PADACC_NAMES, np.r_[PRIV_UNITS, PADACC_UNITS]
+    for name, v in zip(names, aux_abs * units):
         out["aux_mae_" + name.replace(" ", "_")] = float(v)
     return out
 
@@ -159,26 +181,31 @@ def main(argv=None):
         full = demos.clip_starts
         demos.clip_starts = lambda split, r: full(split, r)[:a.max_clips]
     model = Student(a.size).to(a.device)
-    aux = AuxHead(a.size).to(a.device)
+    aux_dim = PRIV_DIM + (3 if "padacc" in demos.a else 0)
+    aux = AuxHead(a.size, aux_dim).to(a.device)
     init_aux = False
     if a.init:
+        from v7.config import check_ckpt_setup
         ck0 = torch.load(a.init, map_location=a.device, weights_only=False)
         assert ck0["size"] == a.size, f"--init has size {ck0['size']}, --size is {a.size}"
+        check_ckpt_setup(ck0, None if demos.setup == "none" else demos.setup, "--init")
         model.load_state_dict(ck0["model"])
-        if "aux" in ck0:
+        if "aux" in ck0 and int(ck0.get("aux_dim", PRIV_DIM)) == aux_dim:
             aux.load_state_dict(ck0["aux"])
             init_aux = True
     opt = torch.optim.Adam(list(model.parameters()) + list(aux.parameters()), lr=a.lr)
     amp = (not a.no_amp) and a.device.startswith("cuda")
     masked = None if demos.known is None else round(float(1.0 - demos.known.mean()), 4)
-    cfg = dict(vars(a), n_params=n_params(model), n_params_aux=n_params(aux), amp=amp,
+    cfg = dict(vars(a), setup=demos.setup, aux_dim=aux_dim,
+               n_params=n_params(model), n_params_aux=n_params(aux), amp=amp,
                drop_weight=B6.DROP_WEIGHT, low_h=B6.LOW_H, init_aux=init_aux, masked_share=masked,
                drop_labels=int(demos.a["drop"].sum()),
                train_episodes=int(len(demos.episodes("train"))), val_episodes=int(len(demos.episodes("val"))),
                parts=[dict(path=os.path.abspath(p), samples=n, episodes=m) for p, n, m in demos.part_sizes])
     json.dump(cfg, open(os.path.join(out, "config.json"), "w"), indent=1)
     print(f"[aux] {a.name}: student {cfg['n_params']:,} + helper head {cfg['n_params_aux']:,} parameters, "
-          f"device {a.device}, amp {amp}, helper weight {a.aux_weight:g}, train/val episodes "
+          f"device {a.device}, amp {amp}, helper weight {a.aux_weight:g} ({aux_dim} targets), "
+          f"setup {demos.setup}, train/val episodes "
           f"{cfg['train_episodes']}/{cfg['val_episodes']}"
           + (f", start from {a.init}" + (" (with its helper head)" if init_aux else " (new helper head)")
              if a.init else ""), flush=True)
@@ -207,7 +234,7 @@ def main(argv=None):
                 wr.writeheader()
             wr.writerow(row)
         ck = dict(model=model.state_dict(), aux=aux.state_dict(), size=a.size, epoch=ep,
-                  val_loss=val_loss, config=cfg)
+                  val_loss=val_loss, config=cfg, setup=demos.setup, aux_dim=aux_dim)
         torch.save(ck, os.path.join(out, "last.pt"))
         tag = ""
         if val_loss < best:
@@ -223,7 +250,9 @@ def main(argv=None):
               flush=True)
         print(f"[aux]   helper val error: pad pos x {va['aux_mae_pos_x']:.2f} y {va['aux_mae_pos_y']:.2f} "
               f"z {va['aux_mae_pos_z']:.2f} m | rel vel x {va['aux_mae_vel_x']:.2f} y {va['aux_mae_vel_y']:.2f} "
-              f"m/s | pad speed {va['aux_mae_pad_speed']:.2f} m/s | height {va['aux_mae_height']:.2f} m",
+              f"m/s | pad speed {va['aux_mae_pad_speed']:.2f} m/s | height {va['aux_mae_height']:.2f} m"
+              + (f" | pad acc x {va['aux_mae_pad_acc_x']:.2f} y {va['aux_mae_pad_acc_y']:.2f} m/s^2, "
+                 f"turn {np.degrees(va['aux_mae_turn_rate']):.1f} deg/s" if aux_dim > PRIV_DIM else ""),
               flush=True)
     json.dump(dict(blind_mask_s=a.blind_mask, masked_share=masked, aux_weight=a.aux_weight),
               open(os.path.join(out, "v7_config.json"), "w"), indent=1)

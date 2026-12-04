@@ -27,6 +27,11 @@ Tuned in Claude's sandbox, 21 Nov (headless, tuning seeds 31000 to 31199, 60 deg
   * pad centre in the picture while far (> 3 m): 55 % -> ~72 %. Far steps without the pad
     were almost all in the first 5 s (from rest the pad pulls away faster than the 1 m/s
     climb) and none were to the side. Near the pad (0.6 to 3 m): 97 -> 99 %.
+
+R1 (26 Nov 2026, rebuild "rb"): the top-edge math now uses the camera's LENS (lens_deg; the
+old code assumed 90 deg) and, if given, the gimbal SCHEDULE (the pitch depends on the height,
+so the height needed is found on a 2 cm grid: the lowest h with h >= tan(top edge at h +
+margin) x d). Defaults (lens 90, no schedule) = exactly the old teacher (tests).
 """
 import numpy as np
 
@@ -44,20 +49,28 @@ H_VIEW_MAX = 6.0      # m, cap on the height the view rule asks for (lowest poin
 D_YAW0, D_YAW1 = 4.0, 6.0   # m: nose to the pad heading below D_YAW0, to the bearing above D_YAW1
 
 
-def top_edge_deg(pitch_deg):
-    """Angle of the picture's top edge below the horizon (gimbal camera)."""
-    return float(pitch_deg - vfov_deg() / 2.0)
+def top_edge_deg(pitch_deg, lens_deg=90.0):
+    """Angle of the picture's top edge below the horizon (gimbal camera, lens = horizontal view)."""
+    return float(pitch_deg - vfov_deg(hfov_deg=lens_deg) / 2.0)
 
 
 class TeacherV7View(TeacherV7):
     """TeacherV7 + the two view rules while the pad is far. act(env) as TeacherV7."""
 
     def __init__(self, pitch_deg=60.0, margin_deg=MARGIN_DEG, h_max=H_VIEW_MAX,
-                 d_view=D_VIEW, climb=True, yaw_bearing=True, d_yaw=(D_YAW0, D_YAW1), **kw):
+                 d_view=D_VIEW, climb=True, yaw_bearing=True, d_yaw=(D_YAW0, D_YAW1),
+                 lens_deg=90.0, schedule=None, **kw):
         super().__init__(**kw)
         self.pitch_deg = float(pitch_deg)
-        self.k_view = float(np.tan(np.radians(top_edge_deg(pitch_deg) + margin_deg)))
+        self.lens_deg = float(lens_deg)
+        self.k_view = float(np.tan(np.radians(top_edge_deg(pitch_deg, lens_deg) + margin_deg)))
         self.h_max = float(h_max)
+        self.schedule = schedule
+        if schedule is not None:                          # R1: tan(top edge + margin) per height
+            from ..envs.world_v7 import scheduled_pitch
+            self._h_grid = np.arange(0.0, self.h_max + 1e-9, 0.02)
+            self._k_grid = np.array([np.tan(np.radians(top_edge_deg(scheduled_pitch(schedule, h), lens_deg)
+                                                       + margin_deg)) for h in self._h_grid])
         self.d_view = float(d_view)
         self.climb = bool(climb)
         self.yaw_bearing = bool(yaw_bearing)
@@ -67,7 +80,10 @@ class TeacherV7View(TeacherV7):
     def h_needed(self, d):
         """Lowest-point height the view rule asks for at horizontal distance d (0 when near)."""
         w = float(np.clip((d - self.d_view) / D_RAMP, 0.0, 1.0))
-        return w * min(self.h_max, self.k_view * d)
+        if self.schedule is None:
+            return w * min(self.h_max, self.k_view * d)
+        ok = np.flatnonzero(self._h_grid >= self._k_grid * d)
+        return w * (float(self._h_grid[ok[0]]) if len(ok) else self.h_max)
 
     def act(self, env):
         a, info = super().act(env)

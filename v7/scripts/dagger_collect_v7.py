@@ -42,6 +42,15 @@ default v7). One teacher per folder (teacher.txt). Example (60 deg, view teacher
   nohup python -m v7.scripts.dagger_collect_v7 --teacher view --ckpt v7/results/runs/bc_p60v/last.pt \\
         --round 1 --flights 300 --workers 6 --beta 0.5 --out v7/results/p60v/dagger/r1 \\
         > v7/results/p60v/dagger_r1_collect.log 2>&1 &
+
+R1 (26 Nov 2026, rebuild): --setup rb: the rebuild setup for the student's flights (wide lens +
+gimbal schedule, blind-climb rule, STUDENT RULES: shield + touch detector, as in its tests),
+the view teacher for that camera, seeds 800000 + id; the student checkpoint must be from the
+same setup (refused otherwise). Also saves "padacc" and "seen" per step (as the rb demos).
+The folder gets setup.txt; mixing is refused.
+  nohup python -m v7.scripts.dagger_collect_v7 --setup rb --teacher view --ckpt v7/results/runs/rb_bc/last.pt \
+        --round 1 --flights 300 --workers 6 --beta 0.5 --out v7/results/rb/dagger/r1 \
+        > v7/results/rb/dagger_r1_collect.log 2>&1 &
 """
 import argparse
 import csv
@@ -52,8 +61,7 @@ import time
 
 import numpy as np
 
-from v6_drop.scripts.record_demos import save_chunk
-from v7.scripts.record_demos_v7 import PHASES
+from v7.scripts.record_demos_v7 import PHASES, save_chunk
 
 OUT = os.path.join("v7", "results", "dagger")
 SEED0 = 600000
@@ -68,16 +76,16 @@ def episode_id(rnd, i):
     return rnd * EP_PER_ROUND + i
 
 
-def fly_dagger(env, model, teacher, ep, device="cpu", beta=0.0):
+def fly_dagger(env, model, teacher, ep, device="cpu", beta=0.0, seed0=SEED0, extra=()):
     """One DAgger flight: the student flies (the teacher with chance beta per step), the
-    teacher labels. Returns (rec, row)."""
+    teacher labels. Returns (rec, row). extra (R1): ("padacc", "seen")."""
     import torch
-    seed = SEED0 + ep
+    seed = seed0 + ep
     coin = np.random.default_rng([seed, 5])
     n_teacher = 0
     obs, info0 = env.reset(seed=seed, options=dict(mode="random"))
     teacher.reset()
-    rec = {k: [] for k in KEYS}
+    rec = {k: [] for k in KEYS + tuple(extra)}
     hc, p_max, n_seen, n_rt, err = None, 0.0, 0, 0, []
     with torch.no_grad():
         while True:
@@ -97,6 +105,10 @@ def fly_dagger(env, model, teacher, ep, device="cpu", beta=0.0):
             rec["phase"].append(PHASES.index(ti["phase"]))
             rec["t"].append(env.world.t)
             rec["ep"].append(ep)
+            if "padacc" in rec:
+                rec["padacc"].append(obs["padacc"])
+            if "seen" in rec:
+                rec["seen"].append(np.uint8(env.frame_seen()))
             err.append(np.abs(np.asarray(act["move"]) - label["move"]) * env.act_scale)
             p_max = max(p_max, p)
             obs, r, term, trunc, info = env.step(flown)
@@ -123,28 +135,31 @@ def fly_dagger(env, model, teacher, ep, device="cpu", beta=0.0):
     return rec, row
 
 
-def worker(w, n_workers, rnd, flights, ckpt, out, renderer, q, beta=0.0, teacher_kind="v7"):
+def worker(w, n_workers, rnd, flights, ckpt, out, renderer, q, beta=0.0, teacher_kind="v7", setup=None):
     import torch
     torch.set_num_threads(1)
     from v6_drop.scripts.eval_student import load
-    from v7.config import make_env, make_teacher
-    model, _ = load(ckpt, "cpu")
-    env = make_env(renderer=renderer, seed=0)
-    teacher = make_teacher(teacher_kind)
-    buf = {k: [] for k in KEYS}
+    from v7.config import SETUPS, check_ckpt_setup, make_env, make_teacher
+    model, ck = load(ckpt, "cpu")
+    check_ckpt_setup(ck, setup, "the DAgger student")     # R1: a student flies in its own setup
+    env = make_env(renderer=renderer, seed=0, setup=setup)
+    teacher = make_teacher(teacher_kind, setup=setup)
+    seed0 = SEED0 if setup is None else SETUPS[setup]["dagger_seed0"]
+    extra = () if setup is None else ("padacc", "seen")
+    buf = {k: [] for k in KEYS + extra}
     n_buf, chunk, rows, t0 = 0, 0, [], time.time()
     mine = [i for i in range(flights) if i % n_workers == w]
     try:
         for j, i in enumerate(mine):
-            rec, row = fly_dagger(env, model, teacher, episode_id(rnd, i), beta=beta)
+            rec, row = fly_dagger(env, model, teacher, episode_id(rnd, i), beta=beta, seed0=seed0, extra=extra)
             rows.append(row)
-            for k in KEYS:
+            for k in KEYS + extra:
                 buf[k].extend(rec[k])
             n_buf += 1
             if n_buf >= FLUSH_EVERY:
                 save_chunk(buf, os.path.join(out, f"dagger_w{w}_{chunk:03d}.npz"))
                 chunk += 1
-                buf = {k: [] for k in KEYS}
+                buf = {k: [] for k in KEYS + extra}
                 n_buf = 0
             if (j + 1) % 10 == 0 or j + 1 == len(mine):
                 safe = sum(r["outcome"] == "success" for r in rows)
@@ -178,7 +193,8 @@ def summarize(rows, out, ckpt, rnd):
              f"samples {steps:,} (mean {steps / n:.0f} per flight)",
              f"{'mixed flights' if beta > 0 else 'student'} safe {len(safe)}/{n} = {100 * len(safe) / n:.1f}% "
              f"(by drop {sum(r['reason'] == 'drop' for r in safe)}, by auto-cut "
-             f"{sum(r['reason'] == 'auto_cut' for r in safe)})",
+             f"{sum(r['reason'] == 'auto_cut' for r in safe)}, by touch detector "
+             f"{sum(r['reason'] == 'touch_detect' for r in safe)})",
              f"outcomes: {outs}",
              f"teacher drop labels: {sum(r['teacher_drop_labels'] for r in rows)} "
              f"(in {sum(r['teacher_drop_labels'] > 0 for r in rows)} flights)",
@@ -207,19 +223,26 @@ def main(argv=None):
                     help="chance per step that the TEACHER's action is flown (0 = pure DAgger)")
     ap.add_argument("--teacher", choices=("v7", "view"), default="v7",
                     help="v7 = TeacherV7 (S2a); view = view-keeping teacher (S2', 21 Nov)")
+    ap.add_argument("--setup", default=None, help="R1: rb = the rebuild setup (v7.config.SETUPS)")
     a = ap.parse_args(argv)
     assert 0.0 <= a.beta <= 1.0, a.beta
     out = a.out or os.path.join(OUT, f"r{a.round}")
     if glob.glob(os.path.join(out, "dagger_*.npz")):
         raise SystemExit(f"{out} already has data; delete it first (rm -rf {out})")
     os.makedirs(out, exist_ok=True)
-    from v7.config import check_teacher_file
+    from v7.config import SETUPS, check_setup_file, check_teacher_file
+    assert a.setup is None or a.setup in SETUPS, a.setup
+    import torch
+    from v7.config import check_ckpt_setup
+    check_ckpt_setup(torch.load(a.ckpt, map_location="cpu", weights_only=False), a.setup,
+                     "the DAgger student")                    # before any worker starts
     check_teacher_file(out, a.teacher)
+    check_setup_file(out, a.setup)
     ctx = mp.get_context("spawn")
     q = ctx.Queue()
     t0 = time.time()
     procs = [ctx.Process(target=worker, args=(w, a.workers, a.round, a.flights, a.ckpt, out, a.renderer, q,
-                                              a.beta, a.teacher))
+                                              a.beta, a.teacher, a.setup))
              for w in range(a.workers)]
     for pr in procs:
         pr.start()

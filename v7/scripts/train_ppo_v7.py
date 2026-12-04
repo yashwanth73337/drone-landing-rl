@@ -41,6 +41,13 @@ A/B 24 Nov (his choice after the dev test 263/400 and the fast-pad diagnostic):
 S4g 25 Nov ("yes gimbal"): --gimbal-schedule h3to6 tilts the gimbal by height (60 deg
            below 3 m, 45 deg above 6 m; v7/envs/world_v7.py GIMBAL_SCHEDULES) in training
            flights AND exams. Default none = fixed 60 deg.
+R1 (26 Nov 2026, rebuild): --setup rb trains in the rebuild setup (v7.config.SETUPS: wide lens +
+           gimbal schedule, blind-climb rule inside the env, shield + touch detector) in
+           training flights AND exams; the --init / --resume checkpoint must come from the same
+           setup (refused otherwise); the setup is saved in config.json and every checkpoint.
+           Not together with --gimbal-schedule (the setup fixes the camera). The rule changes
+           the action the drone flies (like the shield); PPO keeps the policy's own action and
+           its log-probability, as it does for shield blocks.
 Checkpoints: v7/results/runs/<name>/last.pt every round, r<round>.pt at each exam ("model" =
 the student, so eval_student_v7 reads them as they are), metrics.csv, exam_r<round>.csv.
 
@@ -77,8 +84,12 @@ def sigma_norm(sigma=SIGMA):
     return s / scale
 
 
-def make_env_ppo(renderer, seed=0, reward_source="camera", gimbal_schedule="none"):
+def make_env_ppo(renderer, seed=0, reward_source="camera", gimbal_schedule="none", setup=None):
     from v7.config import make_env
+    if setup is not None:
+        assert gimbal_schedule == "none", "the setup fixes the camera"
+        return make_env(setup=setup, air_drop_bonus=True, renderer=renderer, seed=seed,
+                        reward_source=reward_source)
     return make_env(student_rules=True, air_drop_bonus=True, renderer=renderer, seed=seed,
                     reward_source=reward_source, gimbal_schedule=gimbal_schedule)
 
@@ -114,12 +125,13 @@ def fly_clean(env, student, mode, seed):
 
 
 # ------------------------------------------------------------------ worker process
-def worker(w, cmd_q, res_q, renderer, sigma, run_seed, reward_source="camera", gimbal_schedule="none"):
+def worker(w, cmd_q, res_q, renderer, sigma, run_seed, reward_source="camera", gimbal_schedule="none",
+           setup=None):
     import torch
     torch.set_num_threads(1)
     from v6_drop.learn import ppo as PPO
     model = PPO.ActorCritic(sigma_n=sigma_norm(sigma)).eval()
-    env = make_env_ppo(renderer, reward_source=reward_source, gimbal_schedule=gimbal_schedule)
+    env = make_env_ppo(renderer, reward_source=reward_source, gimbal_schedule=gimbal_schedule, setup=setup)
     rng = np.random.default_rng([int(run_seed), w, 11])
     ep_count, need_reset, obs, hc = 0, True, None, None
     ep = {}
@@ -242,11 +254,15 @@ def main(argv=None):
     ap.add_argument("--critic-rewarm", type=int, default=0,
                     help="rounds after start/resume with the actor frozen (critic only)")
     ap.add_argument("--gimbal-schedule", default="none", help="S4g: none (fixed 60 deg) or h3to6")
+    ap.add_argument("--setup", default=None, help="R1: rb = the rebuild setup (v7.config.SETUPS)")
     ap.add_argument("--renderer", choices=["egl", "tiny"], default="egl")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args(argv)
     assert (a.init is not None) + (a.resume is not None) == 1, "give exactly one of --init / --resume"
+    from v7.config import SETUPS, check_ckpt_setup
+    assert a.setup is None or a.setup in SETUPS, a.setup
+    assert a.setup is None or a.gimbal_schedule == "none", "--setup fixes the camera: no --gimbal-schedule"
     out = os.path.join(a.out_root, a.name)
     if a.init and os.path.exists(os.path.join(out, "last.pt")):
         raise SystemExit(f"{out} already has last.pt: choose another --name (or --resume)")
@@ -261,11 +277,13 @@ def main(argv=None):
     start, steps, ppo_start, ev_last = 0, 0, None, float("nan")
     if a.init:
         ck = torch.load(a.init, map_location=device, weights_only=False)
+        check_ckpt_setup(ck, a.setup, "--init")
         model.student.load_state_dict(ck["model"])
         print(f"[ppo] actor from {os.path.abspath(a.init)}"
               + (" (its helper head is not used)" if "aux" in ck else "") + "; critic NEW", flush=True)
     else:
         ck = torch.load(a.resume, map_location=device, weights_only=False)
+        check_ckpt_setup(ck, a.setup, "--resume")
         model.student.load_state_dict(ck["model"])
         model.log_std.data.copy_(ck["log_std"].to(device))
         model.critic.load_state_dict(ck["critic"])
@@ -278,7 +296,8 @@ def main(argv=None):
           f"{a.workers} workers x {a.steps} steps; exam {4 * a.exam_n} dev flights every {a.exam_every} rounds; "
           f"guard {a.guard:g} %; progress reward from the {a.reward_source.upper()}"
           + (f"; critic re-warm-up {a.critic_rewarm} rounds (actor frozen)" if a.critic_rewarm else "")
-          + (f"; GIMBAL SCHEDULE {a.gimbal_schedule}" if a.gimbal_schedule != "none" else ""),
+          + (f"; GIMBAL SCHEDULE {a.gimbal_schedule}" if a.gimbal_schedule != "none" else "")
+          + (f"; SETUP {a.setup} {SETUPS[a.setup]}" if a.setup else ""),
           flush=True)
     cfg = dict(vars(a), version="v7", training_seed0=ROLL_SEED0, dev_seed0=DEV_SEED0, start_round=start)
     json.dump(cfg, open(os.path.join(out, "config.json"), "w"), indent=1)
@@ -287,7 +306,7 @@ def main(argv=None):
     cmd_qs = [ctx.Queue() for _ in range(a.workers)]
     res_q = ctx.Queue()
     procs = [ctx.Process(target=worker, args=(w, cmd_qs[w], res_q, a.renderer, a.sigma, a.seed, a.reward_source,
-                                              a.gimbal_schedule),
+                                              a.gimbal_schedule, a.setup),
                          daemon=True)
              for w in range(a.workers)]
     for p in procs:

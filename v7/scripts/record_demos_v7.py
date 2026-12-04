@@ -29,6 +29,15 @@ v7 = TeacherV7, so earlier runs reproduce). One teacher per folder (teacher.txt;
 refused). Run for 60 deg with the view teacher:
   nohup python -m v7.scripts.record_demos_v7 --teacher view --attempts 1200 --workers 6 \\
         --out v7/results/p60v/demos > v7/results/p60v/demos.log 2>&1 &
+
+R1 (26 Nov 2026, rebuild): --setup rb records with the rebuild setup (v7.config.SETUPS: wide
+lens + gimbal schedule, blind-climb rule, STUDENT RULES (shield + touch detector), the view
+teacher for that camera, seeds 700000 + e). Each step also saves "padacc" (helper targets,
+training only) and "seen" (1 if the frame the teacher acted on gave a confident pad reading;
+used for the blind mask). The folder gets setup.txt; mixing setups is refused. The FLOWN
+action is the one before the blind-climb rule (the env applies the rule, like the shield).
+  nohup python -m v7.scripts.record_demos_v7 --setup rb --teacher view --attempts 1200 \
+        --workers 6 --out v7/results/rb/demos > v7/results/rb/demos.log 2>&1 &
 """
 import argparse
 import csv
@@ -39,7 +48,7 @@ import time
 
 import numpy as np
 
-from v6_drop.scripts.record_demos import save_chunk
+from v6_drop.scripts.record_demos import save_chunk as save_chunk_v6
 
 PHASES = ("follow", "glide", "hover", "go-around", "drop", "wait", "abort")
 OUT = os.path.join("v7", "results", "demos")
@@ -48,16 +57,36 @@ FLUSH_EVERY = 20                         # kept episodes per .npz file
 KEYS = ("image", "state", "priv", "move", "drop", "flown", "flag", "phase", "t")
 
 
-def fly_and_record(env, teacher, troubles, e):
-    """One attempt. Returns (steps dict of lists, episode row)."""
+def save_chunk(buf, path):
+    """The V6 .npz format; R1: plus "padacc" (float32, 3) and "seen" (uint8) when recorded."""
+    if "padacc" not in buf and "seen" not in buf:
+        return save_chunk_v6(buf, path)
+    np.savez_compressed(
+        path,
+        image=np.stack(buf["image"]).astype(np.uint8),
+        state=np.stack(buf["state"]).astype(np.float32),
+        priv=np.stack(buf["priv"]).astype(np.float32),
+        move=np.stack(buf["move"]).astype(np.float32),
+        drop=np.asarray(buf["drop"], np.uint8),
+        flown=np.stack(buf["flown"]).astype(np.float32),
+        flag=np.asarray(buf["flag"], np.uint8),
+        phase=np.asarray(buf["phase"], np.uint8),
+        ep=np.asarray(buf["ep"], np.int32),
+        t=np.asarray(buf["t"], np.int16),
+        padacc=np.stack(buf["padacc"]).astype(np.float32),
+        seen=np.asarray(buf["seen"], np.uint8))
+
+
+def fly_and_record(env, teacher, troubles, e, seed0=SEED0, extra=()):
+    """One attempt. Returns (steps dict of lists, episode row). extra (R1): ("padacc", "seen")."""
     from v7.experts.troubles_v7 import CODE, pick_kind
-    seed = SEED0 + e
+    seed = seed0 + e
     rng = np.random.default_rng(seed)
     kind = pick_kind(rng)
     obs, info0 = env.reset(seed=seed, options=dict(mode="random"))
     teacher.reset()
     troubles.reset(kind, rng)
-    rec = {k: [] for k in KEYS}
+    rec = {k: [] for k in KEYS + tuple(extra)}
     seen, go_around, n_flag, waits = True, False, 0, 0
     while True:
         act, ti = teacher.act(env)
@@ -71,6 +100,10 @@ def fly_and_record(env, teacher, troubles, e):
         rec["flag"].append(CODE[flag])
         rec["phase"].append(PHASES.index(ti["phase"]))
         rec["t"].append(env.world.t)
+        if "padacc" in rec:
+            rec["padacc"].append(obs["padacc"])
+        if "seen" in rec:
+            rec["seen"].append(np.uint8(env.frame_seen()))
         go_around |= ti["phase"] == "go-around"
         waits += ti["phase"] == "wait"
         n_flag += flag != ""
@@ -94,17 +127,19 @@ def fly_and_record(env, teacher, troubles, e):
     return rec, row
 
 
-def worker(w, n_workers, start, attempts, out, renderer, q, teacher_kind="v7"):
-    from v7.config import make_env, make_teacher
+def worker(w, n_workers, start, attempts, out, renderer, q, teacher_kind="v7", setup=None):
+    from v7.config import SETUPS, make_env, make_teacher
     from v7.experts.troubles_v7 import TroublesV7
-    env = make_env(renderer=renderer, seed=0)
-    teacher, troubles = make_teacher(teacher_kind), TroublesV7()
-    buf = {k: [] for k in KEYS + ("ep",)}
+    env = make_env(renderer=renderer, seed=0, setup=setup)
+    teacher, troubles = make_teacher(teacher_kind, setup=setup), TroublesV7()
+    seed0 = SEED0 if setup is None else SETUPS[setup]["demo_seed0"]
+    extra = () if setup is None else ("padacc", "seen")
+    buf = {k: [] for k in KEYS + extra + ("ep",)}
     n_buf, chunk, rows, t0 = 0, 0, [], time.time()
     mine = [e for e in range(start, start + attempts) if e % n_workers == w]
     try:
         for i, e in enumerate(mine):
-            rec, row = fly_and_record(env, teacher, troubles, e)
+            rec, row = fly_and_record(env, teacher, troubles, e, seed0, extra)
             rows.append(row)
             if row["kept"]:
                 for k in rec:
@@ -114,7 +149,7 @@ def worker(w, n_workers, start, attempts, out, renderer, q, teacher_kind="v7"):
                 if n_buf >= FLUSH_EVERY:
                     save_chunk(buf, os.path.join(out, f"demos_w{w}_{start}_{chunk:03d}.npz"))
                     chunk += 1
-                    buf = {k: [] for k in KEYS + ("ep",)}
+                    buf = {k: [] for k in KEYS + extra + ("ep",)}
                     n_buf = 0
             if (i + 1) % 10 == 0 or i + 1 == len(mine):
                 kept = sum(r["kept"] for r in rows)
@@ -181,15 +216,18 @@ def main(argv=None):
     ap.add_argument("--out", default=OUT)
     ap.add_argument("--teacher", choices=("v7", "view"), default="v7",
                     help="v7 = TeacherV7 (S2a); view = view-keeping teacher (S2', 21 Nov)")
+    ap.add_argument("--setup", default=None, help="R1: rb = the rebuild setup (v7.config.SETUPS)")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
-    from v7.config import check_teacher_file
+    from v7.config import SETUPS, check_setup_file, check_teacher_file
+    assert a.setup is None or a.setup in SETUPS, a.setup
     check_teacher_file(a.out, a.teacher)
+    check_setup_file(a.out, a.setup)
     ctx = mp.get_context("spawn")
     q = ctx.Queue()
     t0 = time.time()
     procs = [ctx.Process(target=worker, args=(w, a.workers, a.start, a.attempts, a.out, a.renderer, q,
-                                              a.teacher))
+                                              a.teacher, a.setup))
              for w in range(a.workers)]
     for pr in procs:
         pr.start()

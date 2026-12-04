@@ -77,22 +77,59 @@ def known_steps(d, blind_s):
     return known
 
 
+def known_from_seen(d, blind_s):
+    """R1: as known_steps, but from the RECORDED camera reading ("seen", 1 = confident pad
+    reading in the frame) instead of the 60 deg geometry, so it is right for any camera."""
+    known = np.zeros(len(d.a["seen"]), np.float32)
+    lim = int(round(blind_s * 10))
+    for r0, n in zip(d.start, d.length):
+        since = 10 ** 6
+        for k in range(int(r0), int(r0 + n)):
+            since = 0 if d.a["seen"][k] else since + 1
+            known[k] = float(since <= lim)
+    return known
+
+
 class DemosV7(Demos):
-    """V6 Demos; with blind_s, the loss mask is also 0 on long-blind steps."""
+    """V6 Demos; with blind_s, the loss mask is also 0 on long-blind steps.
+    R1 (26 Nov): reads extras.npz (padacc, seen; build_data_v7) when EVERY part has it, and
+    refuses parts from different setups (setup.txt). clip() then also returns "padacc"."""
 
     def __init__(self, paths, drop_gate=None, blind_s=None):
         super().__init__(paths, drop_gate=drop_gate)
+        from ..config import folder_setup
+        setups = sorted(set(folder_setup(p) for p in self.paths))
+        if len(setups) != 1:
+            raise SystemExit(f"data parts come from different setups {setups}: {self.paths}")
+        self.setup = setups[0]
+        have = [os.path.exists(os.path.join(p, "extras.npz")) for p in self.paths]
+        if any(have) and not all(have):
+            raise SystemExit("some data parts have extras.npz (padacc, seen) and some do not")
+        if all(have):
+            ex = [np.load(os.path.join(p, "extras.npz")) for p in self.paths]
+            for k in ex[0].files:
+                self.a[k] = np.concatenate([x[k] for x in ex])
+                assert len(self.a[k]) == len(self.a["state"]), k
         self.blind_s = blind_s
-        self.known = None if blind_s is None else known_steps(self, blind_s)
+        if blind_s is None:
+            self.known = None
+        elif "seen" in self.a:
+            self.known = known_from_seen(self, blind_s)
+        else:
+            self.known = known_steps(self, blind_s)
 
     def clip(self, e, s):
         out = super().clip(e, s)
+        n, r0 = int(self.length[e]), int(self.start[e])
+        lo, hi = max(s, 0), min(s + CLIP, n)
+        b0 = max(0, lo - BURN)
+        idx = np.arange(r0 + b0, r0 + hi)
         if self.known is not None:
-            n, r0 = int(self.length[e]), int(self.start[e])
-            lo, hi = max(s, 0), min(s + CLIP, n)
-            b0 = max(0, lo - BURN)
-            idx = np.arange(r0 + b0, r0 + hi)
             out["mask"][:len(idx)] *= self.known[idx]
+        if "padacc" in self.a:
+            z = np.zeros((BURN + CLIP, 3), np.float32)
+            z[:len(idx)] = self.a["padacc"][idx]
+            out["padacc"] = z
         return out
 
 

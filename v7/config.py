@@ -23,6 +23,25 @@ flight diagnostic. "v7" = TeacherV7 (S2a; the default, so every earlier run repr
 "view" = TeacherV7View (S2', view-keeping: climbs and turns the nose to keep the pad in the
 picture while far; tuned for the camera angle PITCH_DEG). Runs with the view teacher go to
 v7/results/p60v/ and runs/*_p60v.
+
+R1 (26 Nov 2026, the REBUILD of seed 0, design claude/V7_REBUILD_DESIGN_2026-11-25.md, agreed
+25 Nov 23:42): one named SETUP for EVERY stage (demos, DAgger, BC/helper, PPO, tests, studies),
+so a run can never mix cameras or rules again (T2 learned with a fixed 60 deg camera and the
+simulator's perfect touch in demos/DAgger, but was tested with the tilt, touch detector and
+shield). make_env(setup="rb") / make_teacher("view", setup="rb"). Every data folder gets
+setup.txt (check_setup_file: refuses to mix) and every checkpoint stores its setup
+(ckpt_setup). setup=None = exactly the old calls (old runs reproduce).
+  rb   camera: 120 deg lens (ASSUMPTION, lab camera not measured), gimbal schedule chosen by
+       the camera study: "w60m" (26 Nov, camera study R2/R2b, 1200 teacher flights with troubles:
+       120 deg lens, 640 x 400 picture, 60 deg below 3 m, 45 deg above 6 m; long blind moments
+       near the pad in 4 of 200 flights vs 52 with T2's camera; pad read far away 51 % vs 56 %;
+       ~1.5 x slower rendering than 512 x 320);
+       blind-climb rule (0.5 s blind after a reading below 1 m -> climb 1 m/s to 1.5 m);
+       student rules (shield 0.8 + touch detector) in EVERY stage; padacc helper targets;
+       view-keeping teacher for that camera (height cap 4 m: the wide lens reads markers
+       about 0.6 x as far).
+  Seeds (never reused): demos 700000 + attempt; DAgger 800000 + 10000 x round + i; camera
+  study 36000+; dev 30000+ (paired with T2); final 40000 to 40499 untouched.
 """
 from .envs import world_v7 as W7
 
@@ -34,28 +53,111 @@ DROP_SHIELD = 0.8
 assert HORIZON == 600
 TEACHERS = ("v7", "view")
 
+# R1: camera presets (lens deg, gimbal schedule) for the camera study; "now" = T2's camera
+CAMERAS = {"now": dict(lens_deg=90.0, gimbal_schedule="h3to6"),
+           "w60": dict(lens_deg=120.0, gimbal_schedule="h3to6"),
+           "w70": dict(lens_deg=120.0, gimbal_schedule="k70to45"),
+           "w70hr": dict(lens_deg=120.0, gimbal_schedule="k70to45", cam_size=(768, 480)),
+           # R2b (26 Nov): after the camera study (w60 best near the pad, worst far), the 60 deg
+           # schedule with bigger pictures
+           "w60m": dict(lens_deg=120.0, gimbal_schedule="h3to6", cam_size=(640, 400)),
+           "w60hr": dict(lens_deg=120.0, gimbal_schedule="h3to6", cam_size=(768, 480))}
+SETUPS = {
+    "rb": dict(camera="w60m", blind_climb=dict(top_m=1.5), padacc=True, view_h_max=4.0,
+               demo_seed0=700000, dagger_seed0=800000),
+}
 
-def make_env(student_rules=False, **kw):
+
+def setup_env_kw(setup, camera=None):
+    """Env keywords of a setup (student rules included). camera: override the preset (study)."""
+    S = SETUPS[setup]
+    cam = CAMERAS[camera or S["camera"]]
+    return dict(touch="sensor", drop_shield=DROP_SHIELD, lens_deg=cam["lens_deg"],
+                gimbal_schedule=cam["gimbal_schedule"], cam_size=tuple(cam.get("cam_size", (512, 320))),
+                blind_climb=S["blind_climb"], padacc=S["padacc"])
+
+
+def make_env(student_rules=False, setup=None, camera=None, **kw):
     """LandingEnvV7 with the fixed settings. student_rules=True adds the drop shield and the
-    drone's own touch detector (how the student is tested). Other keywords pass through."""
+    drone's own touch detector (how the student is tested). setup="rb" (R1): the rebuild's
+    camera, rule and student rules for EVERY stage (student_rules is then always on);
+    camera: another preset of CAMERAS (camera study only). Other keywords pass through, but
+    may not change a setup's own keys."""
     from .envs.landing_env_v7 import LandingEnvV7
     base = dict(pitch_deg=PITCH_DEG, rate_xy=RATE_XY, v_max=V_MAX)
-    if student_rules:
-        base.update(touch="sensor", drop_shield=DROP_SHIELD)
+    if setup is not None:
+        sk = setup_env_kw(setup, camera)
+        clash = sorted(k for k in kw if k in sk and kw[k] != sk[k])
+        if clash:
+            raise ValueError(f"setup {setup!r} fixes {clash}; do not pass them")
+        base.update(sk)
+    else:
+        assert camera is None, "camera presets need a setup"
+        if student_rules:
+            base.update(touch="sensor", drop_shield=DROP_SHIELD)
     base.update(kw)
     return LandingEnvV7(**base)
 
 
-def make_teacher(kind="v7"):
+def make_teacher(kind="v7", setup=None, camera=None):
     """The privileged teacher: "v7" (TeacherV7, S2a) or "view" (TeacherV7View, S2', for the
-    camera angle PITCH_DEG)."""
+    camera angle PITCH_DEG). setup (R1): the view teacher for that setup's camera."""
     if kind == "v7":
         from .experts.teacher_v7 import TeacherV7
         return TeacherV7()
     if kind == "view":
         from .experts.teacher_view_v7 import TeacherV7View
-        return TeacherV7View(pitch_deg=PITCH_DEG)
+        if setup is None:
+            return TeacherV7View(pitch_deg=PITCH_DEG)
+        from .envs.world_v7 import GIMBAL_SCHEDULES
+        cam = CAMERAS[camera or SETUPS[setup]["camera"]]
+        return TeacherV7View(pitch_deg=PITCH_DEG, lens_deg=cam["lens_deg"],
+                             schedule=GIMBAL_SCHEDULES[cam["gimbal_schedule"]],
+                             h_max=SETUPS[setup]["view_h_max"])
     raise ValueError(f"teacher kind {kind!r}, expected one of {TEACHERS}")
+
+
+def check_setup_file(out, setup):
+    """R1: one setup per data folder. Writes <out>/setup.txt ("none" for the old calls) on
+    first use; refuses to add data made with another setup (a folder with data but no file =
+    old data = "none")."""
+    import glob
+    import os
+    name = setup or "none"
+    path = os.path.join(out, "setup.txt")
+    if os.path.exists(path):
+        have = open(path).read().strip()
+    elif glob.glob(os.path.join(out, "*.npz")) or glob.glob(os.path.join(out, "*.npy")):
+        have = "none"
+    else:
+        have = None
+    if have is not None and have != name:
+        raise SystemExit(f"{out} holds data from setup {have!r}, not {name!r}: use another folder")
+    with open(path, "w") as f:
+        f.write(name + "\n")
+    return name
+
+
+def folder_setup(path):
+    """R1: the setup of a data folder ("none" if it has no setup.txt)."""
+    import os
+    f = os.path.join(path, "setup.txt")
+    return open(f).read().strip() if os.path.exists(f) else "none"
+
+
+def ckpt_setup(ck):
+    """R1: the setup a checkpoint was trained with ("none" for every older checkpoint)."""
+    if ck.get("setup"):
+        return ck["setup"]
+    cfg = ck.get("config") or {}
+    return cfg.get("setup") or "none"
+
+
+def check_ckpt_setup(ck, setup, what="checkpoint"):
+    """R1: refuse a checkpoint from another setup (a student must fly in the setup it learned)."""
+    have, want = ckpt_setup(ck), setup or "none"
+    if have != want:
+        raise SystemExit(f"{what} was trained with setup {have!r}, but this run uses {want!r}")
 
 
 def check_teacher_file(out, kind):
