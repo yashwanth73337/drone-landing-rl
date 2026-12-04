@@ -48,6 +48,20 @@ R1 (26 Nov 2026, rebuild): --setup rb trains in the rebuild setup (v7.config.SET
            Not together with --gimbal-schedule (the setup fixes the camera). The rule changes
            the action the drone flies (like the shield); PPO keeps the policy's own action and
            its log-probability, as it does for shield blocks.
+A3 (4 Dec 2026, his "yes": fine-tune rb on a mix + a bigger time cost; paper plan G1):
+  --train-mix random:0.5,shin_rw:0.5   pad path of each TRAINING flight, drawn with these
+           weights from its own random stream (per worker; the action noise stream is not
+           touched). shin_rw = Shin et al.'s random walk, their training scenario (Table I): it
+           brings their start rule (2 to 8 m, yaw +-60 deg) and their 30 s limit with it
+           (world_v7). Their Table V cases (shin_straight ... shin_uturn) stay TEST ONLY.
+           Default random:1 = every flight "random", exactly as before.
+  --time-penalty 0.03      reward time cost per step (default 0.01 = as before). Why
+           (reward_v7 CORRECTION): with gamma 0.99, hovering behind the pad forever was worth
+           only ~-1, so PPO tried to land only when P(safe) > ~1/3 (timeouts behind fast pads).
+           With 0.03 it is ~-3 and PPO tries when P(safe) > ~1/4. Use --critic-rewarm (the
+           values change).
+  --exam-shin N            the exams also fly N flights of shin_rw on seeds 34000+ (not the Shin
+           dev seeds 32000+, not the final 41000+). Default 0 = as before.
 Checkpoints: v7/results/runs/<name>/last.pt every round, r<round>.pt at each exam ("model" =
 the student, so eval_student_v7 reads them as they are), metrics.csv, exam_r<round>.csv.
 
@@ -73,6 +87,24 @@ ROLL_SEED0 = 3_000_000
 SEED_PER_WORKER = 100_000
 DEV_SEED0 = 30000
 PATHS = ("random", "straight", "wave", "corners")
+EXAM_SHIN_SEED0 = 34000                # A3: exam seeds for shin_rw (dev 32000+, final 41000+)
+EXAM_PATHS = PATHS + ("shin_rw",)
+
+
+def parse_mix(text):
+    """'random:0.5,shin_rw:0.5' -> (modes tuple, probabilities array). A3."""
+    from v7.envs.platform_v7 import MODES
+    modes, w = [], []
+    for part in text.split(","):
+        m, x = part.split(":")
+        m = m.strip()
+        assert m in MODES or m == "shin_rw", f"{m}: training may use our 4 paths and shin_rw only"
+        assert m not in modes, m
+        modes.append(m)
+        w.append(float(x))
+    w = np.array(w, float)
+    assert (w > 0).all(), text
+    return tuple(modes), w / w.sum()
 SIGMA = (0.2, 0.2, 0.05, 3.0)          # vx, vy, vz [m/s], yaw rate [deg/s] (V6 P4, physical)
 
 
@@ -84,22 +116,25 @@ def sigma_norm(sigma=SIGMA):
     return s / scale
 
 
-def make_env_ppo(renderer, seed=0, reward_source="camera", gimbal_schedule="none", setup=None):
+def make_env_ppo(renderer, seed=0, reward_source="camera", gimbal_schedule="none", setup=None,
+                 time_penalty=None):
     from v7.config import make_env
     if setup is not None:
         assert gimbal_schedule == "none", "the setup fixes the camera"
         return make_env(setup=setup, air_drop_bonus=True, renderer=renderer, seed=seed,
-                        reward_source=reward_source)
+                        reward_source=reward_source, time_penalty=time_penalty)
     return make_env(student_rules=True, air_drop_bonus=True, renderer=renderer, seed=seed,
-                    reward_source=reward_source, gimbal_schedule=gimbal_schedule)
+                    reward_source=reward_source, gimbal_schedule=gimbal_schedule,
+                    time_penalty=time_penalty)
 
 
 def train_seed(w, k):
     return ROLL_SEED0 + SEED_PER_WORKER * w + k
 
 
-def exam_tasks(n_per_path):
-    return [(m, DEV_SEED0 + i) for m in PATHS for i in range(n_per_path)]
+def exam_tasks(n_per_path, n_shin=0):
+    return ([(m, DEV_SEED0 + i) for m in PATHS for i in range(n_per_path)]
+            + [("shin_rw", EXAM_SHIN_SEED0 + i) for i in range(n_shin)])
 
 
 def fly_clean(env, student, mode, seed):
@@ -118,7 +153,9 @@ def fly_clean(env, student, mode, seed):
             if term or trunc:
                 break
     td = info.get("touchdown") or {}
+    fc = info.get("first_contact") or {}
     return dict(mode=mode, seed=int(seed), outcome=info["outcome"], reason=td.get("reason"),
+                shin_ok=fc.get("kind") == "top",                       # A3 (Shin et al.'s rule)
                 impact=None if td.get("impact") is None else round(float(td["impact"]), 3),
                 touched_before_cut=td.get("touched_before_cut"), t=n, ret=round(ret, 3),
                 presses=presses, blocks=blocks, pad_v_max=round(float(info["pad"]["v_max"]), 3))
@@ -126,13 +163,16 @@ def fly_clean(env, student, mode, seed):
 
 # ------------------------------------------------------------------ worker process
 def worker(w, cmd_q, res_q, renderer, sigma, run_seed, reward_source="camera", gimbal_schedule="none",
-           setup=None):
+           setup=None, mix="random:1", time_penalty=None):
     import torch
     torch.set_num_threads(1)
     from v6_drop.learn import ppo as PPO
     model = PPO.ActorCritic(sigma_n=sigma_norm(sigma)).eval()
-    env = make_env_ppo(renderer, reward_source=reward_source, gimbal_schedule=gimbal_schedule, setup=setup)
+    env = make_env_ppo(renderer, reward_source=reward_source, gimbal_schedule=gimbal_schedule, setup=setup,
+                       time_penalty=time_penalty)
     rng = np.random.default_rng([int(run_seed), w, 11])
+    mix_modes, mix_p = parse_mix(mix)                   # A3
+    rng_mix = np.random.default_rng([int(run_seed), w, 23]) if len(mix_modes) > 1 else None
     ep_count, need_reset, obs, hc = 0, True, None, None
     ep = {}
     try:
@@ -158,9 +198,12 @@ def worker(w, cmd_q, res_q, renderer, sigma, run_seed, reward_source="camera", g
                 if need_reset:
                     seed = train_seed(w, ep_count)
                     ep_count += 1
-                    obs, info0 = env.reset(seed=seed, options=dict(mode="random"))
+                    mode = (mix_modes[0] if rng_mix is None
+                            else mix_modes[int(rng_mix.choice(len(mix_modes), p=mix_p))])
+                    obs, info0 = env.reset(seed=seed, options=dict(mode=mode))
                     hc = model.zero_hc()
-                    ep = dict(seed=seed, pad_speed=round(float(info0["pad_speed"]), 3), ret=0.0, steps=0)
+                    ep = dict(seed=seed, mode=mode, pad_speed=round(float(info0["pad_speed"]), 3),
+                              ret=0.0, steps=0)
                     need_reset, start = False, 1
                 buf["h"].append(hc[0][0, 0].numpy().copy())
                 buf["c"].append(hc[1][0, 0].numpy().copy())
@@ -195,17 +238,20 @@ def worker(w, cmd_q, res_q, renderer, sigma, run_seed, reward_source="camera", g
 
 
 # ------------------------------------------------------------------ learner
-def run_exam(cmd_qs, res_q, model, n_per_path):
+def run_exam(cmd_qs, res_q, model, n_per_path, n_shin=0):
     sd = T6.cpu_state(model)
-    tasks = exam_tasks(n_per_path)
+    tasks = exam_tasks(n_per_path, n_shin)
     W = len(cmd_qs)
     for w, q in enumerate(cmd_qs):
         q.put(("exam", sd, tasks[w::W]))
     rows = [r for (rs,) in T6.gather(res_q, W, "exam") for r in rs]
-    return sorted(rows, key=lambda r: (PATHS.index(r["mode"]), r["seed"]))
+    return sorted(rows, key=lambda r: (EXAM_PATHS.index(r["mode"]), r["seed"]))
 
 
 def exam_line(rows, rnd):
+    ours = [r for r in rows if r["mode"] in PATHS]       # A3: the safe count is our 4 paths
+    shin = [r for r in rows if r["mode"] == "shin_rw"]
+    rows = ours
     ok = [r for r in rows if r["outcome"] == "success"]
     outs = {}
     for r in rows:
@@ -215,6 +261,12 @@ def exam_line(rows, rnd):
     line = (f"[exam] round {rnd}: safe {len(ok)}/{len(rows)} ({per}); by drop "
             f"{sum(r['reason'] == 'drop' for r in ok)}, detector {sum(r['reason'] == 'touch_detect' for r in ok)}; "
             f"outcomes {outs}; return {np.mean([r['ret'] for r in rows]):.2f}")
+    if shin:
+        so = {}
+        for r in shin:
+            so[r["outcome"]] = so.get(r["outcome"], 0) + 1
+        line += (f" | shin_rw safe {sum(r['outcome'] == 'success' for r in shin)}/{len(shin)}, "
+                 f"top touch {sum(bool(r.get('shin_ok')) for r in shin)}/{len(shin)} {so}")
     return line, len(ok)
 
 
@@ -255,6 +307,11 @@ def main(argv=None):
                     help="rounds after start/resume with the actor frozen (critic only)")
     ap.add_argument("--gimbal-schedule", default="none", help="S4g: none (fixed 60 deg) or h3to6")
     ap.add_argument("--setup", default=None, help="R1: rb = the rebuild setup (v7.config.SETUPS)")
+    ap.add_argument("--train-mix", default="random:1",
+                    help="A3: pad paths of training flights with weights, e.g. random:0.5,shin_rw:0.5")
+    ap.add_argument("--time-penalty", type=float, default=None,
+                    help="A3: reward time cost per step (default None = 0.01, as before)")
+    ap.add_argument("--exam-shin", type=int, default=0, help="A3: shin_rw exam flights (seeds 34000+)")
     ap.add_argument("--renderer", choices=["egl", "tiny"], default="egl")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--seed", type=int, default=0)
@@ -263,6 +320,7 @@ def main(argv=None):
     from v7.config import SETUPS, check_ckpt_setup
     assert a.setup is None or a.setup in SETUPS, a.setup
     assert a.setup is None or a.gimbal_schedule == "none", "--setup fixes the camera: no --gimbal-schedule"
+    mix_modes, mix_p = parse_mix(a.train_mix)                # A3: checked before any worker starts
     out = os.path.join(a.out_root, a.name)
     if a.init and os.path.exists(os.path.join(out, "last.pt")):
         raise SystemExit(f"{out} already has last.pt: choose another --name (or --resume)")
@@ -297,7 +355,11 @@ def main(argv=None):
           f"guard {a.guard:g} %; progress reward from the {a.reward_source.upper()}"
           + (f"; critic re-warm-up {a.critic_rewarm} rounds (actor frozen)" if a.critic_rewarm else "")
           + (f"; GIMBAL SCHEDULE {a.gimbal_schedule}" if a.gimbal_schedule != "none" else "")
-          + (f"; SETUP {a.setup} {SETUPS[a.setup]}" if a.setup else ""),
+          + (f"; SETUP {a.setup} {SETUPS[a.setup]}" if a.setup else "")
+          + (f"; TRAIN MIX {dict(zip(mix_modes, np.round(mix_p, 3).tolist()))}" if len(mix_modes) > 1
+             or mix_modes != ("random",) else "")
+          + (f"; TIME PENALTY {a.time_penalty}" if a.time_penalty is not None else "")
+          + (f"; exam + {a.exam_shin} shin_rw" if a.exam_shin else ""),
           flush=True)
     cfg = dict(vars(a), version="v7", training_seed0=ROLL_SEED0, dev_seed0=DEV_SEED0, start_round=start)
     json.dump(cfg, open(os.path.join(out, "config.json"), "w"), indent=1)
@@ -306,7 +368,7 @@ def main(argv=None):
     cmd_qs = [ctx.Queue() for _ in range(a.workers)]
     res_q = ctx.Queue()
     procs = [ctx.Process(target=worker, args=(w, cmd_qs[w], res_q, a.renderer, a.sigma, a.seed, a.reward_source,
-                                              a.gimbal_schedule, a.setup),
+                                              a.gimbal_schedule, a.setup, a.train_mix, a.time_penalty),
                          daemon=True)
              for w in range(a.workers)]
     for p in procs:
@@ -363,6 +425,9 @@ def main(argv=None):
                        hard=outs.get("hard_landing", 0),
                        unsafe=outs.get("slide_off", 0) + outs.get("tip_over", 0) + outs.get("not_still", 0),
                        lost=outs.get("lost", 0), timeout=outs.get("timeout", 0),
+                       shin_flights=sum(f.get("mode") == "shin_rw" for f in flights),
+                       shin_safe=sum(f.get("mode") == "shin_rw" and f["outcome"] == "success"
+                                     for f in flights),
                        vetoes=sum(r[3] for r in res),
                        ret=round(float(np.mean([f["ret"] for f in flights])), 2) if nf else None,
                        ev=round(ev, 3), v_loss=round(m["v_loss"], 4),
@@ -380,14 +445,16 @@ def main(argv=None):
             mf.flush()
             print(f"[ppo] r {rnd} {row['phase']} | steps {steps:,} | flights {nf} safe {row['safe_pct']}% "
                   f"drop {row['drop_pct']}% unsafe {row['unsafe']} hard {row['hard']} lost {row['lost']} "
-                  f"timeout {row['timeout']} veto {row['vetoes']} | ret {row['ret']} | EV {row['ev']:.2f} "
+                  f"timeout {row['timeout']} veto {row['vetoes']}"
+                  + (f" (shin_rw {row['shin_safe']}/{row['shin_flights']})" if row['shin_flights'] else "")
+                  + f" | ret {row['ret']} | EV {row['ev']:.2f} "
                   f"Vloss {row['v_loss']:.3f} | KL {row['kl']:.4f} clip {row['clipfrac']:.2f} ep {row['epochs']} | "
                   f"std vx {row['std_vx']:.3f} vz {row['std_vz']:.3f} | lr {lr_a:.1e} | "
                   f"{row['t_collect']:.0f}+{row['t_learn']:.0f} s, {row['dps']:.0f} dec/s", flush=True)
             T6.save(os.path.join(out, "last.pt"), model, opt_a, opt_c, rnd, steps, ppo_start, ev_last, cfg)
             last_round = rnd == a.rounds - 1
             if ppo_start is not None and not rewarm and ((k + 1) % a.exam_every == 0 or last_round):
-                rows = run_exam(cmd_qs, res_q, model, a.exam_n)
+                rows = run_exam(cmd_qs, res_q, model, a.exam_n, a.exam_shin)
                 line, k_safe = exam_line(rows, rnd)
                 print(line, flush=True)
                 tag = f"r{rnd:04d}"
@@ -396,8 +463,9 @@ def main(argv=None):
                     wr = csv.DictWriter(f, fieldnames=list(rows[0]))
                     wr.writeheader()
                     wr.writerows(rows)
-                if 100.0 * k_safe / len(rows) < a.guard:
-                    print(f"[guard] safe {k_safe}/{len(rows)} < {a.guard:g}%: STOP", flush=True)
+                n_ours = 4 * a.exam_n
+                if 100.0 * k_safe / n_ours < a.guard:
+                    print(f"[guard] safe {k_safe}/{n_ours} < {a.guard:g}%: STOP", flush=True)
                     break
         print(f"[done] {steps:,} steps; checkpoints in {os.path.abspath(out)}", flush=True)
     finally:

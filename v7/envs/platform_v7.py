@@ -30,8 +30,10 @@ Physics (same pitfalls as Stage 1, kept on purpose):
 Randomness: reset() takes EXACTLY two numbers from the caller's rng (start speed, plan
 seed), so the caller's other draws (drone start) do not depend on how long the plan is.
 
-A1 (4 Dec 2026, paper plan claude/V7_PAPER_PLAN_2026-12-04.md): TEST-ONLY modes that copy the
-scenarios of Shin et al. (RA-L 2026), for a fair comparison. Never used in training.
+A1 (4 Dec 2026, paper plan claude/V7_PAPER_PLAN_2026-12-04.md): modes that copy the scenarios
+of Shin et al. (RA-L 2026), for a fair comparison. A3 (4 Dec): "shin_rw" is THEIR TRAINING
+scenario, so it may be in our training mix too (train_ppo_v7 --train-mix); the five Table V
+cases stay TEST ONLY (as for them: one policy, no retraining).
   "shin_rw"        their training scenario (Table I): start speed U(0, 8) m/s, start turn
                    rate 0; every 0.1 s the speed changes by U(-0.5, 0.5) m/s and the turn rate
                    by U(-3, 3) deg/s (a random walk). NOT stated in their paper (our

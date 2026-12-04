@@ -17,6 +17,15 @@ Kept (his decision): success marks and bonuses (air-drop-only option), crash/los
 timeout 0, time -0.01 per step, blind -0.05 per step, the V6 progress potential, gamma 0.99
 (in the PPO script). Slide after landing on a braking pad: the referee's 2 s check already
 gives slide_off (now -8).
+CORRECTION (4 Dec 2026): "PPO still tries to land when its chance of a safe landing is above
+~10 %" above is WRONG. It used the undiscounted 60 s time cost (-6). With gamma 0.99 the time
+beyond ~10 s hardly counts: hovering near the pad forever is worth only about
+-0.01 / (1 - 0.99) = -1, so PPO tries only when it believes P(safe) > ~1/3
+(13.5 p - 8 (1 - p) > -1). This fits the timeouts behind fast pads (dev 40 of 44).
+
+A3 (4 Dec 2026, his "yes"): time_penalty (default None = TIME_PENALTY 0.01, everything as
+before). 0.03: hovering forever is worth about -3, so PPO tries when P(safe) > ~1/4.
+Only the per-step time term changes; every other term and end mark is the same.
 """
 import numpy as np
 
@@ -52,14 +61,20 @@ def potential(d, h):
 
 
 class RewardV7(R6.Reward):
-    """V6 Reward; reset() and step() are the V6 code with the V7 potential."""
+    """V6 Reward; reset() and step() are the V6 code with the V7 potential.
+    A3: time_penalty per step (None = TIME_PENALTY, the V6/V7 value)."""
+
+    def __init__(self, source="camera", air_drop_only=False, time_penalty=None):
+        super().__init__(source, air_drop_only)
+        self.time_penalty = TIME_PENALTY if time_penalty is None else float(time_penalty)
+        assert self.time_penalty >= 0.0
 
     def reset(self, meas, true_state):
         g, ok = self._geometry(meas, true_state)
         self.phi_last = potential(*g) if ok else None
 
     def step(self, meas, true_state, outcome=None, touchdown=None):
-        terms = dict(progress=0.0, visibility=0.0, time=-TIME_PENALTY, end=0.0,
+        terms = dict(progress=0.0, visibility=0.0, time=-self.time_penalty, end=0.0,
                      d=None, h=None, seen=None)
         if outcome is None:
             g, ok = self._geometry(meas, true_state)

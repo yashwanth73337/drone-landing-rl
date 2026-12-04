@@ -35,6 +35,7 @@ R1 (26 Nov 2026, rebuild "rb"; every option below is OFF by default = every earl
 
 A1 (4 Dec 2026): reset options "start" and "horizon" are passed to the world (Shin et al. test
 scenarios, TEST ONLY; None = from the pad mode, so every earlier call is unchanged).
+A3 (4 Dec 2026): time_penalty (reward time cost per step; None = 0.01, as before).
 """
 import gymnasium as gym
 import numpy as np
@@ -70,7 +71,7 @@ class LandingEnvV7(E6.LandingEnv):
                  touch="perfect", touch_cfg=None, air_drop_bonus=False, sensor_noise=None,
                  veto_cost=0.0, pitch_deg=PITCH_DEG, mode="random", v_max=V_MAX, rate_xy=0.3,
                  gimbal_schedule="none", lens_deg=90.0, blind_climb=None, padacc=False,
-                 cam_size=(512, 320)):
+                 cam_size=(512, 320), time_penalty=None):
         gym.Env.__init__(self)
         assert rate_xy in RATE_XY_OPTIONS, rate_xy
         self.headless = bool(headless)
@@ -84,7 +85,8 @@ class LandingEnvV7(E6.LandingEnv):
         self.priv_scale = np.array([5, 5, 5, 5, 5, 5, v_max, 5], dtype=np.float64)
         self.rate_xy, self.v_max, self.pitch_deg = float(rate_xy), float(v_max), float(pitch_deg)
         self.last_meas = None
-        self.reward_fn = RewardV7(reward_source, air_drop_only=air_drop_bonus)
+        self.reward_fn = RewardV7(reward_source, air_drop_only=air_drop_bonus,
+                                  time_penalty=time_penalty)          # A3: None = 0.01 as before
         self.noise = None if sensor_noise in (None, "none") else SensorNoise(sensor_noise, seed=seed)
         self.world = WorldV7(renderer=renderer, layout=layout, seed=seed, gains_mode=gains_mode,
                              touch=touch, touch_cfg=touch_cfg, noise=self.noise,

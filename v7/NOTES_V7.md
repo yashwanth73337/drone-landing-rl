@@ -359,3 +359,44 @@ supervisor: later ("we will see").
 - Not "same simulator as Shin et al.": same scenario numbers and success rule, different code,
   drone, markers. Table V paths are approximations from their Fig. 9.
 - Never put our strict rule number next to their touchdown number as if they were the same rule.
+
+## 12. 4 Dec: A2 (Shin suite dev test) and A3 (fine-tune design)
+
+**A2** (`eval_student_v7 --suite shin --n 100`, seeds 32000+, 600 flights per model):
+
+| Model | Shin's random walk, their rule | All 6, their rule | All 6, our strict rule |
+|---|---|---|---|
+| rb seed 0 (r0449) | 50 % | 55.5 % | 38.3 % |
+| T2 (r0449) | 48 % | 63.3 % | 37.3 % |
+| teacher (rb camera) | 61 % | 43.5 % | 39.7 % |
+| Shin et al. | 91 % (ArUco), 97 % (full) | | |
+
+- Gate G1 FAILED (rb 50 % < 91 %) -> A3.
+- rb failures: timeout 201, lost 127 (of 600). Speed wave 0 % for every model (our wave is read
+  from their Fig. 9: 4 to 8 m/s, period 3.2 s, up to 3.9 m/s^2; maybe harsher than theirs).
+- The teacher scores 0 % on wave, circle, zigzag. Sandbox check: on the circle it hovers 3 cm above
+  the pad for 19 s and never drops (following a 4 m/s, 10 m circle needs ~9 deg lean; its drop
+  gate allows 8 deg); on the wave it waits forever (the pad never stops speeding up / slowing down,
+  A_CALM 1 m/s^2); on the zigzag it cannot match the pad's speed in the turns. The students copied
+  this caution.
+- Same flights, two rules: T2 circle 88 % (Shin) vs 43 % (ours), zigzag 56 vs 9; rb zigzag 65 vs 28.
+  Touchdown success overstates safe landing (paper claim 3).
+- Shin et al. train PPO from scratch on exactly the random walk (curriculum on platform motion,
+  asymmetric critic, learned estimator), 3.5 h on an RTX 4090 with many parallel simulators. Our
+  students never saw their starts (8 m, +-60 deg) or their pad motion (5 m/s^2, always turning).
+
+**Reward flaw found (4 Dec, my mistake in the step R note):** with gamma 0.99, hovering near the pad
+forever is worth only ~-1 (not -6), so PPO tries to land only when P(safe) > ~1/3. This explains the
+timeouts behind fast pads (dev 40 of 44; Shin suite 201 of 600). Correction written in reward_v7.py.
+
+**A3 design (his "yes", 4 Dec):** PPO fine-tune of rb, from r0449 (--resume), setup rb, true-state
+progress, critic re-warm 5, 200 more rounds:
+- training mix: random 0.5 + shin_rw 0.5 (shin_rw brings their start rule and 30 s);
+  Table V cases stay test only;
+- time cost 0.01 -> 0.03 per step (one reward change; hovering forever ~-3, try when P > ~1/4);
+- exams also fly 25 shin_rw flights on seeds 34000+ (dev 32000+ and final 41000+ untouched).
+- Decided before the result: use the LAST checkpoint; keep it only if it is better on the Shin
+  suite (dev seeds 32000+) and not worse than 290/400 on our dev test (30000+). If timeouts stay
+  high: add a real timeout penalty with "time left" for the critic (option B).
+- Code: train_ppo_v7 --train-mix / --time-penalty / --exam-shin; reward_v7 time_penalty;
+  landing_env_v7 time_penalty. Tests: v7/tests/test_a3_mix.py (6 tests). Defaults = as before.
