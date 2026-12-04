@@ -29,6 +29,25 @@ Physics (same pitfalls as Stage 1, kept on purpose):
   * D24: friction pad 1.0 x drone 0.5 = 0.5 effective.
 Randomness: reset() takes EXACTLY two numbers from the caller's rng (start speed, plan
 seed), so the caller's other draws (drone start) do not depend on how long the plan is.
+
+A1 (4 Dec 2026, paper plan claude/V7_PAPER_PLAN_2026-12-04.md): TEST-ONLY modes that copy the
+scenarios of Shin et al. (RA-L 2026), for a fair comparison. Never used in training.
+  "shin_rw"        their training scenario (Table I): start speed U(0, 8) m/s, start turn
+                   rate 0; every 0.1 s the speed changes by U(-0.5, 0.5) m/s and the turn rate
+                   by U(-3, 3) deg/s (a random walk). NOT stated in their paper (our
+                   assumptions, to be reported): speed kept in [0, 8] m/s, turn rate kept
+                   within +-30 deg/s; each speed change is spread over its 0.1 s (up to
+                   5 m/s^2, harsher than our 2 m/s^2 limit, as in their scenario).
+  Table V cases, numbers READ FROM THEIR FIG. 9 (approximate, to be reported as such):
+  "shin_straight"  8 m/s, straight
+  "shin_wave"      "linear acceleration wave": speed 6 +- 2 m/s, sine of period 3.2 s,
+                   straight road
+  "shin_circle"    4 m/s on a circle of radius 10 m (left or right at random)
+  "shin_zigzag"    6 m/s; 2 s straight, then the heading swings to +-45 deg of the base
+                   direction and back, legs of 3 s, turning at 30 deg/s
+  "shin_uturn"     5 m/s; 1.5 s straight, then a 180 deg turn at ~25 deg/s (radius 11.5 m),
+                   then straight
+  (Their "boat" case is a vertical heave: our pad is flat, so it is not copied.)
 """
 import numpy as np
 import pybullet as p
@@ -41,6 +60,42 @@ V_MAX = 9.0              # m/s, default top pad speed (19 Nov; fallback 8; S2 de
 A_MAX = 2.0              # m/s^2, speeding up / braking
 A_LAT = 2.0              # m/s^2, sideways on curves (v^2 / R)
 MODES = ("random", "straight", "wave", "corners")
+TEST_MODES = ("shin_rw", "shin_straight", "shin_wave", "shin_circle", "shin_zigzag", "shin_uturn")
+ALL_MODES = MODES + TEST_MODES
+# A1: Shin et al. scenario numbers (see the header; Table I, Fig. 9)
+SHIN_V_MAX = 8.0                    # m/s
+SHIN_RW_DV = 0.5                    # m/s per 0.1 s
+SHIN_RW_DW = np.radians(3.0)        # rad/s per 0.1 s
+SHIN_RW_W_MAX = np.radians(30.0)    # rad/s (our assumption)
+SHIN_RW_DT = 0.1                    # s
+SHIN_START_V = {"shin_straight": 8.0, "shin_wave": 6.0, "shin_circle": 4.0,
+                "shin_zigzag": 6.0, "shin_uturn": 5.0}
+SHIN_WAVE = (2.0, 3.2)              # m/s amplitude, s period
+SHIN_CIRCLE_R = 10.0                # m
+SHIN_ZIG = dict(first=2.0, leg=3.0, angle=np.pi / 4, rate=np.radians(30.0))
+SHIN_UTURN = dict(first=1.5, R=11.5)
+
+
+def shin_plan(mode, rng, v0):
+    """Fixed piece list for a Shin Table V case (the sign of the turns from rng)."""
+    sign = float(rng.choice([-1.0, 1.0]))
+    if mode == "shin_straight":
+        return []
+    if mode == "shin_wave":
+        amp, per = SHIN_WAVE
+        return [("vwave", amp, per, 1000)]
+    if mode == "shin_circle":
+        return [("turn", sign * 1e4, SHIN_CIRCLE_R)]
+    if mode == "shin_zigzag":
+        z = SHIN_ZIG
+        R = v0 / z["rate"]
+        plan = [("keep", z["first"]), ("turn", sign * z["angle"], R)]
+        for i in range(40):
+            plan += [("keep", z["leg"]), ("turn", (-1) ** (i + 1) * sign * 2 * z["angle"], R)]
+        return plan
+    if mode == "shin_uturn":
+        return [("keep", SHIN_UTURN["first"]), ("turn", sign * np.pi, SHIN_UTURN["R"])]
+    raise ValueError(mode)
 # random pieces: probabilities and ranges
 P_KEEP, P_SPEED, P_WAVE, P_CORNER = 0.30, 0.30, 0.20, 0.20
 KEEP_T = (2.0, 5.0)      # s
@@ -74,6 +129,8 @@ class Driver:
       ("speed", v_target, acc)         change speed at |a| = acc until v_target
       ("turn", angle, R)               turn by angle (rad, + = left) on radius R, speed kept
       ("wave", amp, period, n)         heading offset amp*sin(2 pi t / period) for n periods
+      ("vwave", amp, period, n)        A1: SPEED offset amp*sin(2 pi t / period), n periods
+      ("rw",)                          A1: Shin et al.'s random walk (never ends)
       ("corner", sign, v_c, acc)       macro: ("speed", v_c, acc), ("turn", sign*90deg, R(v_c)),
                                        ("speed", <speed before the corner>, acc)
     When the list runs out: "random" draws new pieces, the named modes repeat their pattern.
@@ -95,6 +152,8 @@ class Driver:
             return ("keep", 1e9)      # a fixed plan ends by keeping the last speed
         if self.mode == "straight":
             return ("keep", 1e9)
+        if self.mode == "shin_rw":
+            return ("rw",)
         if self.mode == "wave":
             amp, per = self.wave
             return ("wave", amp, per, 1)
@@ -126,12 +185,15 @@ class Driver:
                                ("speed", back, acc, "corner-out")]
             return self._start(self.queue.pop(0), v)
         self.cur, self.t_in = piece, 0.0
-        names = {"keep": "keep", "speed": "speed", "turn": "turn", "wave": "wave"}
+        names = {"keep": "keep", "speed": "speed", "turn": "turn", "wave": "wave",
+                 "vwave": "speed wave", "rw": "random walk"}
         self.name = piece[-1] if (kind in ("speed", "turn") and isinstance(piece[-1], str)) else names[kind]
         if kind == "speed" and self.name == "speed":
             self.name = "speed up" if piece[1] > v else "slow down"
         if kind == "turn":
             self.turned = 0.0
+        if kind == "rw":
+            self.rw_w, self.rw_a, self.rw_k = 0.0, 0.0, 0
 
     def controls(self, v, dt):
         """(a_long, turn rate) for the next dt. May finish the current piece early inside dt
@@ -164,6 +226,23 @@ class Driver:
                     tm = self.t_in + 0.5 * dt                       # midpoint of this step
                     self.t_in += dt
                     return 0.0, float(amp * 2 * np.pi / per * np.cos(2 * np.pi * tm / per))
+            elif kind == "vwave":
+                amp, per, n = self.cur[1], self.cur[2], self.cur[3]
+                if self.t_in < n * per - 1e-9:
+                    tm = self.t_in + 0.5 * dt
+                    self.t_in += dt
+                    return float(amp * 2 * np.pi / per * np.cos(2 * np.pi * tm / per)), 0.0
+            elif kind == "rw":
+                n = int(round(SHIN_RW_DT / dt))
+                if self.rw_k % n == 0:                              # a new 0.1 s step
+                    r = self.rng
+                    dv = r.uniform(-SHIN_RW_DV, SHIN_RW_DV)
+                    dw = r.uniform(-SHIN_RW_DW, SHIN_RW_DW)
+                    v_t = min(max(v + dv, 0.0), self.v_max)
+                    self.rw_a = (v_t - v) / (n * dt)
+                    self.rw_w = float(np.clip(self.rw_w + dw, -SHIN_RW_W_MAX, SHIN_RW_W_MAX))
+                self.rw_k += 1
+                return float(self.rw_a), float(self.rw_w)
             self.cur = None                                         # piece done -> next one
         raise RuntimeError("driver: no piece produced controls")
 
@@ -190,14 +269,22 @@ class PlatformV7:
         """Takes exactly two draws from rng: the start speed and the plan seed.
         v: force the start speed (tests, evaluation). plan: fixed list of pieces (tests).
         v_max: top pad speed for this flight (default V_MAX = 9 m/s)."""
-        assert mode in MODES, mode
+        assert mode in ALL_MODES, mode
         assert v_max > 4.0, "corners mode cruises at U(4, v_max)"
+        if mode in TEST_MODES:
+            v_max = SHIN_V_MAX                       # A1: Shin et al.'s cases top out at 8 m/s
         self.v_max = float(v_max)
         u_speed = rng.uniform()                      # draw 1
         plan_seed = int(rng.integers(2 ** 62))       # draw 2
         prng = np.random.default_rng(plan_seed)
-        lo = {"random": 0.0, "straight": 0.0, "wave": V_WAVE_MIN, "corners": 4.0}[mode]
-        v0 = lo + u_speed * (self.v_max - lo) if v is None else float(v)
+        if mode in SHIN_START_V:
+            v0 = SHIN_START_V[mode] if v is None else float(v)
+            if plan is None:
+                plan = shin_plan(mode, prng, v0)
+        else:
+            lo = {"random": 0.0, "straight": 0.0, "wave": V_WAVE_MIN, "corners": 4.0,
+                  "shin_rw": 0.0}[mode]
+            v0 = lo + u_speed * (self.v_max - lo) if v is None else float(v)
         self.x, self.y, self.psi, self.v = float(xy[0]), float(xy[1]), float(psi), float(v0)
         self.w = self.a = 0.0
         self.mode, self.plan_seed = mode, plan_seed

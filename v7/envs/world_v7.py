@@ -27,6 +27,21 @@ Start rules: the same values as V6 (height U(2, 5) m, offset +-3 m, yaw +-10 deg
 pad heading, speed +-1 m/s, turn rate +-10 deg/s, pad centre in view, >= 1 marker seen).
 
 ONE EGL world per process, as in V6: V6 and V7 worlds share the same counter.
+
+A1 (4 Dec 2026, paper plan): TEST-ONLY options for the Shin et al. (RA-L 2026) comparison.
+reset(start=..., horizon=...); both default from the pad mode, so every old call is unchanged:
+  start "ours"  (default for our 4 paths)  the rules above
+        "shin"  (default for the shin_* modes; their Tables I and II) height U(2, 8) m,
+                offset U(-3, 3) m per axis, drone yaw = pad heading + U(-60, 60) deg, speed
+                U(-1, 1) m/s per axis, turn rate U(-10, 10) deg/s per axis; pad centre in view
+                and >= 1 marker seen (as ours). Same random streams and the same number of
+                draws per try as ours: only the ranges differ.
+  horizon       decisions before "timeout": HORIZON (600 = 60 s) for ours, 300 (30 s, their
+                limit) for the shin_* modes.
+Every flight also records the FIRST contact of the drone (pad top / pad side / ground) and its
+time: info["first_contact"] = dict(kind, t_s). Shin et al. count a success at the first
+contact with the pad's upper surface (the episode ends there); our referee goes on (impact,
+tip, slide, still for 2 s). The eval script reports both.
 """
 import numpy as np
 import pybullet as p
@@ -38,7 +53,7 @@ from v6_drop.envs.quad import make_client
 from v6_drop.envs.touch_detector import TouchDetector
 
 from .gimbal_camera import PITCH_DEG, GimbalCamera, measure_gimbal
-from .platform_v7 import MODES, PAD_SIZE, PAD_TOP_Z, V_MAX, set_contact_friction, textured_platform_v7
+from .platform_v7 import ALL_MODES, TEST_MODES, PAD_SIZE, PAD_TOP_Z, V_MAX, set_contact_friction, textured_platform_v7
 from . import s500
 
 # ---- V7 limits (decided 19 Nov) ------------------------------------------------------
@@ -61,11 +76,33 @@ REST_HEIGHT = s500.REST_HEIGHT     # 0.22 m (V6: 0.152)
 # The START of a flight is still chosen with the BASE pitch (60), so every seed starts in
 # exactly the same place as without the schedule (paired comparisons); the first picture
 # is then taken at the scheduled pitch. None = fixed pitch (the default, all earlier runs).
-GIMBAL_SCHEDULES = {"none": None, "h3to6": (3.0, 6.0, 60.0, 45.0)}
+#
+# R1 (26 Nov 2026, rebuild "rb"): a schedule can also be a list of (height, pitch) POINTS,
+# linear between them and flat outside: "k70to45" = 70 deg below 1 m (steeper when low: sees
+# under and ahead of the drone with the wide lens), 60 deg at 3 m, 45 deg from 6 m (far reach).
+# Chosen by the camera study (camera_study_v7.py) together with the lens.
+GIMBAL_SCHEDULES = {"none": None, "h3to6": (3.0, 6.0, 60.0, 45.0),
+                    "k70to45": ((1.0, 70.0), (3.0, 60.0), (6.0, 45.0))}
+# A1: Shin et al.'s start rule (Tables I, II) and flight limit, for the shin_* test modes
+SHIN_H_RANGE = (2.0, 8.0)          # m
+SHIN_DXY_MAX = 3.0                 # m
+SHIN_YAW = np.radians(60.0)        # rad, pad heading vs drone heading
+SHIN_V0_MAX = 1.0                  # m/s per axis
+SHIN_W0_MAX = np.radians(10.0)     # rad/s per axis
+SHIN_HORIZON = 300                 # decisions (30 s)
+STARTS = ("ours", "shin")
+LENS_START = 90.0                  # deg: starts are always chosen with the old 90 deg lens (R1)
+SIZE_START = (512, 320)            # px: ... and the old picture size
 
 
 def scheduled_pitch(schedule, height):
-    """Gimbal pitch [deg below the horizon] for a schedule (h_lo, h_hi, pitch_lo, pitch_hi)."""
+    """Gimbal pitch [deg below the horizon] for a schedule: (h_lo, h_hi, pitch_lo, pitch_hi)
+    or ((h1, p1), (h2, p2), ...)."""
+    if isinstance(schedule[0], (tuple, list)):
+        hs = [float(k[0]) for k in schedule]
+        ps = [float(k[1]) for k in schedule]
+        assert all(b > a for a, b in zip(hs, hs[1:])), schedule
+        return float(np.interp(height, hs, ps))
     h_lo, h_hi, p_lo, p_hi = schedule
     w = float(np.clip((height - h_lo) / (h_hi - h_lo), 0.0, 1.0))
     return p_lo + w * (p_hi - p_lo)
@@ -76,15 +113,20 @@ class WorldV7(W6.World):
 
     def __init__(self, renderer="egl", layout=PB.DEFAULT_LAYOUT, seed=0, gains_mode="random",
                  touch="perfect", touch_cfg=None, noise=None,
-                 pitch_deg=PITCH_DEG, mode="random", v_max=V_MAX, gimbal_schedule="none"):
+                 pitch_deg=PITCH_DEG, mode="random", v_max=V_MAX, gimbal_schedule="none",
+                 lens_deg=LENS_START, cam_size=SIZE_START):
         assert touch in W6.TOUCH_MODES, touch
         assert gimbal_schedule in GIMBAL_SCHEDULES, gimbal_schedule
         self.gimbal_schedule = GIMBAL_SCHEDULES[gimbal_schedule]
         self.gimbal_schedule_name = gimbal_schedule
         self.base_pitch = float(pitch_deg)
-        if self.gimbal_schedule is not None:
+        if self.gimbal_schedule is not None and not isinstance(self.gimbal_schedule[0], (tuple, list)):
             assert self.gimbal_schedule[2] == self.base_pitch, "schedule must start at the base pitch"
-        assert mode in MODES, mode
+        self.lens_deg = float(lens_deg)
+        self.cam_size = (int(cam_size[0]), int(cam_size[1]))
+        self.new_lens = self.lens_deg != LENS_START or self.cam_size != SIZE_START
+        self.new_camera = self.gimbal_schedule is not None or self.new_lens
+        assert mode in ALL_MODES, mode
         if renderer == "egl" and W6.World._egl_open > 0:
             raise RuntimeError("an EGL World is already open in this process; "
                                "use one EGL World per process (see v6_drop world.py header)")
@@ -101,7 +143,8 @@ class WorldV7(W6.World):
         self.gains = P.sample_gains(self.rng_gains, gains_mode)
         self.quad = s500.S500Quad(self.cid, self.rng_gains, self.gains)
         set_contact_friction(self.cid, self.plat.body, self.quad.body)
-        self.cam = GimbalCamera(self.cid, pitch_deg=pitch_deg, renderer=renderer)
+        self.cam = GimbalCamera(self.cid, pitch_deg=pitch_deg, renderer=renderer, lens_deg=lens_deg,
+                                size=self.cam_size)
         self.plat_half = PAD_SIZE / 2
         self.det = PB.detector()
         self.t = 0
@@ -116,6 +159,9 @@ class WorldV7(W6.World):
         self._on_pad = False
         self.noise = noise
         self._pad_stats = None
+        self.horizon = HORIZON
+        self.start_rule = "ours"
+        self._first = None
 
     # ---- setup ----------------------------------------------------------------------
     def _seed_streams(self, seed):
@@ -138,13 +184,28 @@ class WorldV7(W6.World):
         return measure_gimbal(img, self.cam, self.layout, self.det)
 
     # ---- episode start ----------------------------------------------------------------
-    def reset(self, pad_speed=None, spawn=None, mode=None, plan=None):
+    def reset(self, pad_speed=None, spawn=None, mode=None, plan=None, start=None, horizon=None):
         """New episode. pad_speed: force the pad's START speed. mode: pad path for this
-        flight ("random", "straight", "wave", "corners"; None = the World's mode).
-        plan: fixed list of driver pieces (tests). spawn: as V6 (tests only)."""
+        flight ("random", "straight", "wave", "corners", or an A1 test mode "shin_*"; None =
+        the World's mode). plan: fixed list of driver pieces (tests). spawn: as V6 (tests only).
+        start, horizon (A1): start rule ("ours" / "shin") and flight limit in decisions;
+        None = from the mode (shin_* -> "shin", 300; else "ours", HORIZON)."""
         mode = self.mode if mode is None else mode
+        test = mode in TEST_MODES
+        start = ("shin" if test else "ours") if start is None else start
+        assert start in STARTS, start
+        self.start_rule = start
+        self.horizon = int((SHIN_HORIZON if test else HORIZON) if horizon is None else horizon)
+        if start == "shin":
+            h_rng, dxy, yaw_n, v0_m, w0_m = (SHIN_H_RANGE, SHIN_DXY_MAX, SHIN_YAW, SHIN_V0_MAX,
+                                             SHIN_W0_MAX)
+        else:
+            h_rng, dxy, yaw_n, v0_m, w0_m = (W6.H_RANGE, W6.DXY_MAX, W6.YAW_NOISE, W6.V0_MAX,
+                                             W6.W0_MAX)
         if self.gimbal_schedule is not None:
             self.cam.set_pitch(self.base_pitch)            # starts chosen as without the schedule
+        if self.new_lens:
+            self.cam.set_lens(LENS_START, SIZE_START)      # R1: ... and with the old lens and size
         self.plat.reset(self.rng_pad, xy=(0.0, 0.0), psi=0.0, v=pad_speed, mode=mode,
                         plan=plan, v_max=self.v_max)
         tries, img, meas = 0, None, None
@@ -153,9 +214,9 @@ class WorldV7(W6.World):
                 tries += 1
                 if tries > W6.MAX_TRIES:
                     raise RuntimeError("start rejection sampling failed")
-                H = self.rng_start.uniform(*W6.H_RANGE)
-                dx, dy = self.rng_start.uniform(-W6.DXY_MAX, W6.DXY_MAX, 2)
-                yaw = self.plat.psi + self.rng_start.uniform(-W6.YAW_NOISE, W6.YAW_NOISE)
+                H = self.rng_start.uniform(*h_rng)
+                dx, dy = self.rng_start.uniform(-dxy, dxy, 2)
+                yaw = self.plat.psi + self.rng_start.uniform(-yaw_n, yaw_n)
                 pos = self.plat.pad_center() + np.array([dx, dy, H])
                 R = W6.euler_R(0.0, 0.0, yaw)
                 if not self.pad_centre_in_view(R, pos):
@@ -165,8 +226,8 @@ class WorldV7(W6.World):
                 meas = self.measure(img)
                 if meas.ids:
                     break
-            v0 = self.rng_init.uniform(-W6.V0_MAX, W6.V0_MAX, 3)
-            w0 = self.rng_init.uniform(-W6.W0_MAX, W6.W0_MAX, 3)
+            v0 = self.rng_init.uniform(-v0_m, v0_m, 3)
+            w0 = self.rng_init.uniform(-w0_m, w0_m, 3)
             spawn = dict(pos=pos, yaw=yaw, v=v0, w_body=w0, H=H, dx=dx, dy=dy)
         else:
             spawn = dict(spawn)
@@ -178,6 +239,7 @@ class WorldV7(W6.World):
         self.quad.ext_force[:] = 0.0
         self.quad.ext_torque[:] = 0.0
         p.performCollisionDetection(physicsClientId=self.cid)
+        self._first = None                                 # A1: first contact of this flight
         self.t = 0
         self.done = False
         self._k = 0
@@ -189,8 +251,10 @@ class WorldV7(W6.World):
             self.detector.reset()
         if self.noise is not None:
             self.noise.reset()
-        if img is None or self.gimbal_schedule is not None:
-            img = self.render()                            # (schedule: first picture at its pitch)
+        if self.new_lens:
+            self.cam.set_lens(self.lens_deg, self.cam_size)   # R1: the flight uses its own lens
+        if img is None or self.new_camera:
+            img = self.render()                            # (schedule/lens: first picture with them)
             meas = self.measure(img)
         return dict(image=img, spawn=spawn, measurement=meas, tries=tries)
 
@@ -205,7 +269,8 @@ class WorldV7(W6.World):
             self.cam.set_pitch(scheduled_pitch(self.gimbal_schedule, self.gimbal_height(s["pos"])))
         return self.cam.render(s["R"], s["pos"])
 
-    # ---- one decision (V6 World.step; only HORIZON, LOST_XY and the pad report differ) --
+    # ---- one decision (V6 World.step; only HORIZON (now self.horizon, A1), LOST_XY and the
+    #      pad report differ) --
     def step(self, cmd, drop=False):
         assert not self.done, "episode over: call reset()"
         if drop:
@@ -258,14 +323,23 @@ class WorldV7(W6.World):
         rel = s["pos"] - s["pad_center"]
         if np.hypot(rel[0], rel[1]) > LOST_XY or rel[2] > LOST_Z:
             return self._finish(self._flight_end("lost", count_step=False), truncated=False)
-        if self.t >= HORIZON:
+        if self.t >= self.horizon:
             return self._finish(self._flight_end("timeout", count_step=False), truncated=True)
         return False, False, dict(outcome=None, t=self.t)
 
     def _finish(self, info, truncated):
         term, trunc, info = super()._finish(info, truncated)
         info["pad"] = self.pad_report()
+        info["first_contact"] = dict(self._first) if self._first else dict(kind=None, t_s=None)
+        info["start_rule"] = self.start_rule
         return term, trunc, info
+
+    # ---- A1: first contact (Shin et al.'s success = first contact on the pad top) ------
+    def _contact_kind(self):
+        kind = super()._contact_kind()
+        if kind is not None and self._first is None and not self.done:
+            self._first = dict(kind=kind, t_s=round(self._k * P.PHYSICS_DT, 3))
+        return kind
 
     def pad_report(self):
         ps = self._pad_stats

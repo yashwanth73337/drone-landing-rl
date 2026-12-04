@@ -43,11 +43,18 @@ test (fresh seeds 20000 to 20499, 3 training seeds): 1497/1500 = 99.80 %.
 | Referee check 5 | Against the pad point velocity under the drone (turning pad) | 20 Nov |
 | Reward (step R) | V6 reward, except unsafe landing -8 (was -3) and hard landing -8 - 2 x (impact - 1), floor -10 | 24 Nov |
 | PID baseline | PID-cam (camera + IMU, fair) and PID-true (true state, upper bound). NOT built yet | 19 Nov |
+| Rebuild of seed 0 | "Fix once, from scratch": one setup "rb" for EVERY stage (design `claude/V7_REBUILD_DESIGN_2026-11-25.md`) | 25 Nov 23:42 |
+| rb camera | Lens 120 deg (ASSUMPTION, lab camera not measured) + gimbal schedule; default k70to45 (70 deg below 1 m, 60 at 3 m, 45 from 6 m); final choice from the camera study | 25 Nov |
+| rb blind-climb rule | Blind 0.5 s after a camera skid height below 1 m -> climb 1 m/s, no drop, until read again or 1.5 m; inside the env (like the shield), in every stage | 25 Nov |
+| rb student rules everywhere | Shield 0.8 + touch detector also in demos and DAgger (T2's demos/DAgger used the perfect touch and a fixed 60 deg camera) | 25 Nov |
+| rb helper | Also predicts pad acceleration (body x, y) and turn rate ("padacc", training only) | 25 Nov |
 
 **Seeds (never reuse):** dev 30000+; final test 40000 to 40499; teacher study grid 32000+,
 check 33000+, images 34000+, sandbox tuning 31000+, 35000+; demos 500000+; DAgger round N:
 600000 + 10000 x N (610000, 620000, ...); PPO training flights 3,000,000 + 1,000,000 x run
-seed + 100,000 x worker + k (the per-seed part from 25 Nov, S4s).
+seed + 100,000 x worker + k (the per-seed part from 25 Nov, S4s; NOT on the laptop yet, waits
+for seeds 1 and 2). Rebuild rb: demos 700000+, DAgger 800000 + 10000 x round + i, camera
+study 36000+, failure study and dev 30000+ (paired with T2).
 
 ---
 
@@ -74,6 +81,11 @@ seed + 100,000 x worker + k (the per-seed part from 25 Nov, S4s).
 | `scripts/train_ppo_v7.py` | PPO (V6 PPO pieces; `--reward-source`, `--critic-rewarm`, `--gimbal-schedule`, `--seed`) |
 | `scripts/diag_student_v7.py` | Flight diagnostic, student vs teacher every 0.5 s (`--teacher`, `--mode`, `--pad-speed`, `--tag`; output `diag_<ckpt stem><tag>.txt`) |
 | `scripts/diag_view_v7.py`, `diag_inputs_v7.py` | Error by visibility; input check |
+| `scripts/study_failures_v7.py` | Failure study: re-flies the dev test read-only, records landings at the cut/crash, camera before it, where the pad left the picture (25 Nov) |
+| `envs/blind_climb_v7.py` | F1 blind-climb rule (25 Nov); inside the env with `blind_climb=` (R1) |
+| `scripts/build_data_v7.py` | V6 dataset builder + extras.npz (padacc, seen) + setup.txt (R1) |
+| `scripts/camera_study_v7.py` | Camera study: teacher with troubles, 3 cameras, same seeds (R2) |
+| `config.py` SETUPS, CAMERAS | Setup "rb"; `make_env(setup=)`, `make_teacher(kind, setup=)`, setup files and checkpoint setups (R1) |
 | `tests/test_s*.py` | One test file per step; run with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q v7/tests/...` |
 
 ---
@@ -168,6 +180,47 @@ seed + 100,000 x worker + k (the per-seed part from 25 Nov, S4s).
 - **Target set by Yashwanth: at least 98 % with ONE seed before training seeds 1 and 2.**
   Next: a failure study of T2's 110 failed dev flights (section 8).
 
+### 2026-11-25 (evening): failure study, F1 rule, visibility map, rebuild decided
+- **Failure study** (`study_failures_v7.py`, all 400 dev flights of T2, his choice; 400/400
+  reproduced). Failures happen in the LAST METRE: 35 of 56 lost flights lost the pad within
+  1.5 m and below 0.5 m (34: pad behind or under the camera; 24 began with corner braking);
+  crash into the pad 17/17 and slide off 13/14 camera-blind at the last decision. No safe
+  landing came after >= 0.5 s without a reading; 15 of 47 accidents did. Accidents were
+  mostly behind and slower than the pad; lost flights ahead of it. A camera speed rule
+  ("go around above X m/s") separates badly (X = 1.0: 15/47 accidents, 13/290 safe blocked).
+  Drop landings 95 % safe, touch-detector landings 88 %.
+- **F1 blind-climb rule on T2, no training** (`--blind-climb`, his "yes"): 282/400 (40 fixed,
+  48 broken, p = 0.46). Landing accidents 47 -> 23 (crash into the pad 17 -> 2), but lost
+  56 -> 71, timeout 7 -> 24; the rule acted in 279 flights. T2 never practised with it.
+- He: "let's train it properly", "whatever rules we add now, use them from scratch",
+  "anticipate mistakes, do proper research, fix once and for all".
+- **Visibility map** (sandbox, level drone, standing pad): the 60 deg / 90 deg-lens camera is
+  blind whenever the drone is > ~0.4 m AHEAD of the pad centre, at ANY height (bottom edge
+  2 deg behind straight down): climbing cannot fix the lost case. A 120 deg lens at 70 to 75 deg
+  reads the pad from 1.2 m behind to ~1 m ahead at 1 m height. Cost: markers smaller (fx
+  256 -> 148 px), far reading ~4 to 6 m instead of ~4 to 8 m. Shin et al.'s real drone also
+  loses the pad when the platform brakes, climbs to see it, then lands.
+- **Design** `claude/V7_REBUILD_DESIGN_2026-11-25.md` (project): C1 wide lens + gimbal schedule
+  (camera study first), C2 blind-climb in every stage (climb to 1.5 m), C3 teacher for the new
+  camera + check, C4 helper also predicts pad braking/turning; T2's recipe; gates per stage.
+  He: "ok, your take, assume" (all C1 to C4; 1.5 m; 120 deg lens as an assumption).
+- **R0 code check**: T2 learned in three setups (demos/DAgger: fixed 60 deg + perfect touch,
+  no shield; PPO phase 1 fixed 60; phase 2 + tests: tilt + touch detector + shield). Decision:
+  ONE setup "rb" in every stage, recorded in each data folder and checkpoint.
+
+### 2026-11-26: R1 build (sandbox; tests in `tests/test_r1_rebuild.py`)
+- Gimbal camera lens setting (default 90 = old); schedules with points (`k70to45`); starts
+  always chosen with the old geometry (60 deg, 90 deg lens) so rb flights pair with T2.
+- Blind-climb rule inside the env (`blind_climb=`); flies exactly like the F1 loop (test).
+- `padacc` observation (training only); helper predicts 11 numbers when the data has it.
+- `config.SETUPS["rb"]`, `make_env(setup=)`, `make_teacher("view", setup=)`; setup.txt per
+  data folder; checkpoints store their setup; every script refuses mixing (old students in
+  rb, rb students in old tests).
+- View teacher: top-edge math uses the lens and the schedule; height cap 4 m for the wide lens.
+- `--setup rb` in record_demos, dagger_collect, train_ppo, eval_student, study_failures;
+  `build_data_v7` (extras.npz: padacc, seen); blind mask from the recorded camera reading.
+- `camera_study_v7.py`: teacher WITH demo troubles, cameras now / w60 / w70, same seeds.
+
 ---
 
 ## 5. Dev results (eval_student_v7, 400 flights: 4 paths x 100, seeds 30000+)
@@ -188,6 +241,7 @@ seed + 100,000 x worker + k (the per-seed part from 25 Nov, S4s).
 | T1: r0299 with tilt, no training | tilt | 276 | 69.0 | 58/64, 113/145, 105/191 | 69 / 17 |
 | **T2: +150 true-state with tilt** | tilt | **290** | **72.5** | 58/62, 118/149, 114/189 | 56 / 7 |
 | One-phase 450 rounds, tilt + true | tilt | 274 | 68.5 | 57/62, 127/144, 90/194 | 66 / 34 |
+| F1: T2 + blind-climb rule (3 m), no training | tilt | 282 | 70.5 | 48/59, 118/143, 116/198 | 71 / 24 |
 
 T2 by path: straight 89, random 73, wave 78, corners 50. T2 failures (110): lost 56
 (corners 34), crash into the pad 17, slide off 14, tip over 12, timeout 7, crash ground 3,
@@ -210,7 +264,11 @@ not still 1. Landed by touch detector 213, own drop 107; mean impact 0.32 m/s, m
    (p = 0.006).
 7. About 60 flights switch between safe and unsafe from one student to another: use paired
    tests on the same seeds, and several training seeds for the paper.
-8. Practical: files sent from the phone go to the phone; `nohup` hides output (read the
+8. **Failures are in the last metre** (T2 failure study): a forward-looking camera cannot see a
+   pad that is behind the drone, and the student never learned to recover when blind and low.
+9. **Train as you test.** T2 learned with a different camera and different landing rules than
+   it was tested with. A rule added after training (F1) halved accidents but broke recovery.
+10. Practical: files sent from the phone go to the phone; `nohup` hides output (read the
    summary files); run dependent commands one at a time; watch the disk.
 
 ---
@@ -232,17 +290,15 @@ Paired check (McNemar) between two dev result files: load both `dev_*.jsonl`, ke
 
 ---
 
-## 8. Open problems and next steps (as of 25 Nov)
+## 8. Open problems and next steps (as of 26 Nov)
 
 - **Goal (his): >= 98 % on dev with one seed** before seeds 1 and 2. Now 72.5 % (T2).
   The privileged teacher itself is 98.85 %.
-- **Next: failure study of T2's 110 failed flights** (no training): for landing accidents,
-  the sideways offset and speed relative to the pad at touchdown, vertical speed, pad braking
-  or turning, who cut the motors; for lost flights, when/where the pad was last seen.
-- Candidate fixes after the study: (1) extended safety rule near the pad (go around when the
-  camera shows too much sideways speed), up to ~+40; (2) wider camera view so the pad stays
-  visible under/behind the drone (corners), up to ~+30, may need new data; (3) fast pads
-  pulling away (~20), partly physics (pad 9 m/s, drone 10 m/s, from rest).
+- **Rebuild of seed 0 in setup rb** (design `claude/V7_REBUILD_DESIGN_2026-11-25.md`):
+  R2 camera study -> choose the camera; R3 teacher check (>= 98.5 %); R4 demos + build + helper
+  BC; R5 DAgger (beta 0.2, last.pt, stop after 2 rounds without gain, max 10); R6 PPO 300
+  (camera progress) + 150 (true-state progress, critic rewarm 5); R7 dev test + failure study +
+  McNemar vs T2. Decision point 1 Dec: the paper uses the better of T2 and rb.
 - Recipe for seeds (when allowed): two-phase as T2 (300 rounds camera progress fixed 60,
   then 150 rounds true-state + tilt), with the S4s seed fix.
 - Not started: S5 PID baseline (PID-cam, PID-true); final test on seeds 40000 to 40499;
@@ -252,3 +308,54 @@ Paired check (McNemar) between two dev result files: load both `dev_*.jsonl`, ke
 - Not "works on a real drone" (simulation only). Not "better than Shin et al.".
 - No speed or path result before a test on fresh seeds (dev numbers are development only).
 - Paper numbers only from `eval_student_v7` dev/final tests, never from training exams.
+
+---
+
+## 10. 26 Nov to 4 Dec: rebuild rb, Shin et al. check, paper plan, A1
+
+**Rebuild rb (seed 0), done.** Setup rb (v7/config.py SETUPS): 120 deg lens, 640 x 400 picture,
+gimbal 60 deg below 3 m and 45 deg above 6 m, blind-climb rule (top 1.5 m), student rules in
+every stage, padacc helper targets, view teacher with height cap 4 m. Demos, BC with helper,
+DAgger rounds r1 to r9 (kept r7), PPO 300 rounds (camera progress) + 150 rounds (true-state
+progress, critic rewarm 5).
+- Dev test (seeds 30000+, 400 flights, strict rule): `runs/ppo_rb_s0_true/r0449.pt` 299/400 =
+  74.8 % (r0299: 297). T2 290/400. McNemar rb vs T2: p = 0.45 (not significant).
+- Lost flights 56 (T2) -> 8 (rb): the wide lens and the blind-climb rule work.
+- rb failures: timeout 44 (40 on fast pads 6 to 9 m/s: the drone follows 0.5 to 1 m behind,
+  low, sees the pad, presses drop in almost none), tip over 21, slide off 19, crash 9, lost 8.
+- Checked 4 Dec: the teacher's "wait" rule does NOT explain the timeouts. Fast pads stay at
+  ~60 % in every version: a precision limit at high speed, not a simple bug.
+
+**Shin et al. (RA-L 2026), read in their PDF.** Table I: altitude U(2, 8) m, sideways U(-3, 3) m,
+yaw misalignment U(-60, 60) deg, pad start speed U(0, 8) m/s; every 0.1 s speed +U(-0.5, 0.5)
+m/s and turn rate +U(-3, 3) deg/s. Table II: drone start speed U(-1, 1) m/s, turn rate
++-10 deg/s. 30 s limit. Success = first contact with the pad's upper surface (no impact limit,
+no after-touch check). Table IV: 97 % (full), 91 % (ArUco variant). Table V (1000 episodes):
+straight 8 m/s 98.8, linear acceleration wave 79.1, circle 79.6, zigzag 69.7, U-turn 55.0,
+boat 99.5. Speed cap and turn-rate cap are NOT stated.
+
+**Paper plan (agreed 4 Dec, "1..ok"):** `claude/V7_PAPER_PLAN_2026-12-04.md`. Target AIR, submit
+by 31 Dec. Track A: Shin benchmark (A1 build, A2 dev eval, gate G1 ~6 Dec, maybe A3 fine-tune).
+Track B: PID baselines, seeds 1 and 2, final test on fresh seeds (40000 to 40249 ours,
+41000 to 41249 Shin suite), figures. Track C: writing from 14 Dec. Sharing with the
+supervisor: later ("we will see").
+
+**A1 (4 Dec): Shin et al. test-only scenarios.** Never used in training.
+- `platform_v7.py`: TEST_MODES = shin_rw (their random walk; our assumptions: speed in [0, 8],
+  turn rate within +-30 deg/s), shin_straight (8 m/s), shin_wave (speed 6 +- 2 m/s, period
+  3.2 s), shin_circle (4 m/s, radius 10 m), shin_zigzag (6 m/s, heading +-45 deg, 30 deg/s turns,
+  legs 3 s), shin_uturn (5 m/s, 1.5 s straight, 180 deg at ~25 deg/s). Table V numbers are READ
+  FROM THEIR FIG. 9 (approximate; say so in the paper). Boat skipped (our pad is flat).
+- `world_v7.py`: reset(start, horizon). shin_* modes use their start rule and 30 s; our paths
+  keep ours and 60 s. Every flight records its first contact (info["first_contact"]).
+- `eval_student_v7.py`: `--suite shin` (seeds 32000+, files "_shin"), `--teacher view`, new
+  record fields first, first_s, touch_imp, shin_ok, shin_soft; three-rules table (Shin, Shin +
+  impact <= 1 m/s, ours).
+- Checked: our 4 pad paths give the same tracks as before A1 (pinned in the test); 24 teacher
+  flights (rb and old setup, 4 paths x 3 seeds) identical step by step before and after A1.
+- Tests: `v7/tests/test_a1_shin.py` (8 tests).
+
+## 11. Do not claim (added 4 Dec)
+- Not "same simulator as Shin et al.": same scenario numbers and success rule, different code,
+  drone, markers. Table V paths are approximations from their Fig. 9.
+- Never put our strict rule number next to their touchdown number as if they were the same rule.

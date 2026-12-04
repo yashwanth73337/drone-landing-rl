@@ -20,6 +20,21 @@ Same observation, action, drop shield, touch modes, sensor noise and press cost 
 
 vz +-1 m/s and yaw rate +-60 deg/s stay as V6. The vz and yaw-rate change limits stay.
 The scales are per-object (self.act_scale, ...), so an option never changes another env.
+
+R1 (26 Nov 2026, rebuild "rb"; every option below is OFF by default = every earlier run):
+  lens_deg      camera lens (horizontal view), passed to the world (90 default; rb 120)
+  cam_size      rendered picture (w, h), default (512, 320); always shrunk to 256 x 160 for the
+                network; the marker reading uses the full picture
+  blind_climb   dict of BlindClimb settings (v7/envs/blind_climb_v7.py) or None: the rule is
+                applied INSIDE step(), before the drop shield, to the action the policy gives
+                (like the shield: part of the drone, so demos, DAgger, PPO and tests all fly
+                with it). info["climb_active"] each step; info["climb"] = report() at the end.
+  padacc        True adds the observation key "padacc" (3 numbers, TRAINING ONLY, like priv):
+                pad acceleration in the drone's body frame x, y / 2 m/s^2 and the pad's turn
+                rate / 0.5 rad/s. The helper task predicts it (C4). Never an actor input.
+
+A1 (4 Dec 2026): reset options "start" and "horizon" are passed to the world (Shin et al. test
+scenarios, TEST ONLY; None = from the pad mode, so every earlier call is unchanged).
 """
 import gymnasium as gym
 import numpy as np
@@ -44,6 +59,7 @@ VXY_MAX = 10.0                     # m/s, vx and vy command range (lab drone top
 VZ_MAX = 1.0                       # m/s (V6)
 YAW_RATE_MAX = np.radians(60.0)    # rad/s (V6)
 RATE_XY_OPTIONS = (0.3, 0.5)       # m/s per decision = 3 or 5 m/s^2 (S2 study)
+PADACC_SCALE = np.array([2.0, 2.0, 0.5])   # R1: m/s^2, m/s^2, rad/s (pad limits: 2 m/s^2, ~0.5 rad/s)
 
 
 class LandingEnvV7(E6.LandingEnv):
@@ -53,7 +69,8 @@ class LandingEnvV7(E6.LandingEnv):
                  reward_source="camera", headless=False, drop_shield=None,
                  touch="perfect", touch_cfg=None, air_drop_bonus=False, sensor_noise=None,
                  veto_cost=0.0, pitch_deg=PITCH_DEG, mode="random", v_max=V_MAX, rate_xy=0.3,
-                 gimbal_schedule="none"):
+                 gimbal_schedule="none", lens_deg=90.0, blind_climb=None, padacc=False,
+                 cam_size=(512, 320)):
         gym.Env.__init__(self)
         assert rate_xy in RATE_XY_OPTIONS, rate_xy
         self.headless = bool(headless)
@@ -72,12 +89,19 @@ class LandingEnvV7(E6.LandingEnv):
         self.world = WorldV7(renderer=renderer, layout=layout, seed=seed, gains_mode=gains_mode,
                              touch=touch, touch_cfg=touch_cfg, noise=self.noise,
                              pitch_deg=pitch_deg, mode=mode, v_max=v_max,
-                             gimbal_schedule=gimbal_schedule)
+                             gimbal_schedule=gimbal_schedule, lens_deg=lens_deg, cam_size=cam_size)
+        self.climb = None
+        if blind_climb is not None:
+            assert not self.headless, "the blind-climb rule needs camera images"
+            from .blind_climb_v7 import BlindClimb
+            self.climb = BlindClimb(**dict(blind_climb))
+        self.padacc = bool(padacc)
         f32 = np.float32
         self.observation_space = spaces.Dict({
             "image": spaces.Box(0, 255, (OBS_H, OBS_W), np.uint8),
             "state": spaces.Box(-np.inf, np.inf, (11,), f32),
             "priv": spaces.Box(-np.inf, np.inf, (8,), f32),
+            **({"padacc": spaces.Box(-np.inf, np.inf, (3,), f32)} if self.padacc else {}),
         })
         self.action_space = spaces.Dict({
             "move": spaces.Box(-1.0, 1.0, (4,), f32),
@@ -97,9 +121,18 @@ class LandingEnvV7(E6.LandingEnv):
         priv = np.concatenate([s["rel_pos_body"], s["rel_vel_body"],
                                [self.world.plat.v],
                                [s["pos"][2] - s["pad_center"][2]]]) / self.priv_scale
-        return {"image": shrink(img_full),
-                "state": state.astype(np.float32),
-                "priv": priv.astype(np.float32)}
+        out = {"image": shrink(img_full),
+               "state": state.astype(np.float32),
+               "priv": priv.astype(np.float32)}
+        if self.padacc:
+            a_body = s["R"].T @ s["pad_a"]
+            out["padacc"] = (np.array([a_body[0], a_body[1], s["pad_w"]]) / PADACC_SCALE).astype(np.float32)
+        return out
+
+    def frame_seen(self):
+        """R1: True if the frame the policy sees now gave a confident pad reading."""
+        m = self.last_meas
+        return bool(m is not None and m.ok and m.confident)
 
     # ---- gym API ------------------------------------------------------------------------
     def reset(self, seed=None, options=None):
@@ -108,7 +141,8 @@ class LandingEnvV7(E6.LandingEnv):
             self.world.reseed(int(seed))
         options = options or {}
         out = self.world.reset(pad_speed=options.get("pad_speed"), spawn=options.get("spawn"),
-                               mode=options.get("mode"), plan=options.get("plan"))
+                               mode=options.get("mode"), plan=options.get("plan"),
+                               start=options.get("start"), horizon=options.get("horizon"))  # A1
         s = self.world.true_state()
         yaw = np.arctan2(s["R"][1, 0], s["R"][0, 0])
         v_head = yaw_rotation(yaw).T @ s["v"]
@@ -121,6 +155,8 @@ class LandingEnvV7(E6.LandingEnv):
         self.reward_fn.reset(out["measurement"], s)
         self.last_meas = out["measurement"]
         self.world.set_camera_feet(self.cam_feet(out["measurement"]))
+        if self.climb is not None:
+            self.climb.reset()
         info = dict(spawn=out["spawn"], tries=out["tries"], pad_speed=self.world.plat.v,
                     pad_mode=self.world.plat.mode, start_marker_ids=list(out["measurement"].ids))
         return self._obs(out["image"]), info
@@ -146,6 +182,8 @@ class LandingEnvV7(E6.LandingEnv):
         return pred <= self.drop_shield, pred, h_feet
 
     def step(self, action):
+        if self.climb is not None:                       # R1: blind-climb rule (part of the drone)
+            action = self.climb(self, action)
         move = np.clip(np.asarray(action["move"], dtype=np.float64), -1.0, 1.0)
         drop_req = bool(int(action["drop"]))
         veto, pred, h_feet = False, None, None
@@ -154,6 +192,8 @@ class LandingEnvV7(E6.LandingEnv):
             veto = not ok
         drop = drop_req and not veto
         sh = dict(drop_requested=drop_req, shield_veto=veto, shield_pred=pred, shield_feet=h_feet)
+        if self.climb is not None:
+            sh["climb_active"] = bool(self.climb.active)
         self.asked = move * self.act_scale
         self.applied = rate_limit(self.applied, self.asked, self.rate_lim)
         term, trunc, info = self.world.step(self.applied.copy(), drop=drop)
@@ -179,4 +219,6 @@ class LandingEnvV7(E6.LandingEnv):
         reward += terms["veto"]
         info.update(applied=self.applied.copy(), asked=self.asked.copy(), drop=drop,
                     reward_terms=terms, **sh)
+        if self.climb is not None and (term or trunc):
+            info["climb"] = self.climb.report()
         return obs, reward, term, trunc, info
