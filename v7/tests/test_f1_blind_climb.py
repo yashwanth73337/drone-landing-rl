@@ -156,7 +156,8 @@ def test_eval_option(tmp_path):
     old = EV.main(common)
     keys = {"mode", "seed", "outcome", "t", "landed_by", "impact", "pad_v_start", "pad_v_mean",
             "pad_v_max", "presses", "blocks", "p_drop_max", "seen",
-            "first", "first_s", "touch_imp", "shin_ok", "shin_soft"}       # A1 (4 Dec): 5 new fields
+            "first", "first_s", "touch_imp", "shin_ok", "shin_soft",       # A1 (4 Dec): 5 new fields
+            "h0", "yaw0", "d0", "tries", "d_end", "h_end", "blind_end_s"}  # Check 2 (5 Dec)
     assert set(old[0]) == keys
     assert os.path.exists(tmp_path / "dev_untrained_1.jsonl")
     new = EV.main(common + ["--blind-climb"])

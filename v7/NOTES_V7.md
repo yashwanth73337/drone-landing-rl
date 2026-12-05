@@ -400,3 +400,37 @@ progress, critic re-warm 5, 200 more rounds:
   high: add a real timeout penalty with "time left" for the critic (option B).
 - Code: train_ppo_v7 --train-mix / --time-penalty / --exam-shin; reward_v7 time_penalty;
   landing_env_v7 time_penalty. Tests: v7/tests/test_a3_mix.py (6 tests). Defaults = as before.
+
+## 13. 5 Dec: A3 result (kept), Check 2, A4 design
+
+**A3 result** (last checkpoint `runs/ppo_rb_s0_a3/r0649.pt`, decided before the run). KEPT (both parts
+of the agreed rule):
+
+| Test (paired, same seeds) | rb r0449 | A3 r0649 | McNemar p |
+|---|---|---|---|
+| our dev 30000+, strict | 299/400 | 318/400 (79.5 %) | 0.059 |
+| Shin suite 32000+, strict | 230/600 | 272/600 | 0.0006 |
+| Shin suite, Shin's rule | 333/600 | 378/600 | < 0.0001 |
+
+- Our dev under Shin's rule: 374/400 = 93.5 % (random path 100 %). Shin's random walk: 64 % (their
+  rule), 31 % (ours); wave 0 %. Dev flight time median 13.6 s (was ~20 s).
+- Exams (25 shin_rw flights, seeds 34000+): top touch 68 % (rounds 459 to 549) -> 78 % (559 to 649);
+  strict safe flat 32 -> 39 %; our 4 paths flat 75 to 81 / 100. Most of the gain came in the first
+  10 rounds (the time cost).
+
+**Check 2** (eval records start and end; re-fly of A3 gave the same totals): 110 of the 112 lost
+Shin-suite flights start above 6 m (6 to 8 m: 240 flights, 66 safe, 110 lost; below 6 m: 2 lost).
+Start yaw hardly matters. Lost high starts: marker seen in 7 % of steps (safe ones 70 %), lost after
+3 to 10 s, still 4 to 9 m high. Sandbox: the pad is in the first picture in every high start and
+~80 % give a confident reading. So the drone sees the pad, but the pad (6 to 8 m/s) drives out of
+reading range while the drone (almost at rest) speeds up. Timeouts (157) follow fast pads instead.
+Note: the sandbox renderer picks different starts than the laptop for some seeds (marker reading
+in the start check differs), so sandbox flights are not the laptop's flights.
+
+**A4 design (his "sure", 5 Dec):** setup rb5 = rb with the speed-change limit 5 m/s^2 (rate_xy 0.5).
+Measured (full forward command from rest, the drone's ~0.5 s lag included): extra gap until it
+matches the pad: 6 m/s pad 9.3 m -> 6.8 m; 8 m/s pad 15.2 m -> 10.7 m (reading range ~9 m). So it
+helps, but at 8 m/s the gap is still past the reading range. PPO --resume from A3 r0649 into rb5,
+same mix and time cost, critic re-warm 5, 200 rounds. Decided before the result: last checkpoint;
+keep only if Shin suite strict > 272/600 AND our dev >= 310/400. Risk: the S2b teacher study found
+5 m/s^2 a little worse on our paths.

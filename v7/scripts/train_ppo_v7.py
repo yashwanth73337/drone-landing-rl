@@ -62,6 +62,9 @@ A3 (4 Dec 2026, his "yes": fine-tune rb on a mix + a bigger time cost; paper pla
            values change).
   --exam-shin N            the exams also fly N flights of shin_rw on seeds 34000+ (not the Shin
            dev seeds 32000+, not the final 41000+). Default 0 = as before.
+A4 (5 Dec 2026): --setup rb5 = rb with the 5 m/s^2 speed-change limit (v7.config). --init and
+--resume may start from an rb checkpoint (the setup's "parent"); the new checkpoints are rb5.
+Use --critic-rewarm (the drone answers faster, so the values change).
 Checkpoints: v7/results/runs/<name>/last.pt every round, r<round>.pt at each exam ("model" =
 the student, so eval_student_v7 reads them as they are), metrics.csv, exam_r<round>.csv.
 
@@ -335,13 +338,13 @@ def main(argv=None):
     start, steps, ppo_start, ev_last = 0, 0, None, float("nan")
     if a.init:
         ck = torch.load(a.init, map_location=device, weights_only=False)
-        check_ckpt_setup(ck, a.setup, "--init")
+        check_ckpt_setup(ck, a.setup, "--init", allow_parent=True)          # A4: rb -> rb5
         model.student.load_state_dict(ck["model"])
         print(f"[ppo] actor from {os.path.abspath(a.init)}"
               + (" (its helper head is not used)" if "aux" in ck else "") + "; critic NEW", flush=True)
     else:
         ck = torch.load(a.resume, map_location=device, weights_only=False)
-        check_ckpt_setup(ck, a.setup, "--resume")
+        check_ckpt_setup(ck, a.setup, "--resume", allow_parent=True)        # A4: rb -> rb5
         model.student.load_state_dict(ck["model"])
         model.log_std.data.copy_(ck["log_std"].to(device))
         model.critic.load_state_dict(ck["critic"])

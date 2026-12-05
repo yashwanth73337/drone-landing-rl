@@ -66,15 +66,27 @@ SETUPS = {
     "rb": dict(camera="w60m", blind_climb=dict(top_m=1.5), padacc=True, view_h_max=4.0,
                demo_seed0=700000, dagger_seed0=800000),
 }
+# A4 (5 Dec 2026, his "sure"): rb with the speed-change limit 5 m/s^2 instead of 3 (rate_xy 0.5 m/s
+# per decision; LandingEnvV7.RATE_XY_OPTIONS). Why: after a high start the drone (almost at rest)
+# falls behind a fast pad while it speeds up, and the marker gets too far to read (~9 m range).
+# Measured in the sim (full forward command from rest, the drone's own ~0.5 s lag included):
+# extra gap until it matches the pad: 6 m/s pad 9.3 m (rb) vs 6.8 m (rb5); 8 m/s pad 15.2 m vs
+# 10.7 m. Speed after 1.5 s: 2.9 vs 4.7 m/s. Shin et al.'s pads also change speed at up to
+# 5 m/s^2. "parent": PPO may START (--init / --resume) from an rb checkpoint; everything
+# else (eval, study, DAgger) needs an rb5 checkpoint for rb5 and refuses it elsewhere.
+SETUPS["rb5"] = dict(SETUPS["rb"], rate_xy=0.5, parent="rb")
 
 
 def setup_env_kw(setup, camera=None):
     """Env keywords of a setup (student rules included). camera: override the preset (study)."""
     S = SETUPS[setup]
     cam = CAMERAS[camera or S["camera"]]
-    return dict(touch="sensor", drop_shield=DROP_SHIELD, lens_deg=cam["lens_deg"],
-                gimbal_schedule=cam["gimbal_schedule"], cam_size=tuple(cam.get("cam_size", (512, 320))),
-                blind_climb=S["blind_climb"], padacc=S["padacc"])
+    kw = dict(touch="sensor", drop_shield=DROP_SHIELD, lens_deg=cam["lens_deg"],
+              gimbal_schedule=cam["gimbal_schedule"], cam_size=tuple(cam.get("cam_size", (512, 320))),
+              blind_climb=S["blind_climb"], padacc=S["padacc"])
+    if "rate_xy" in S:                                   # A4 (rb5); rb keeps the base 0.3
+        kw["rate_xy"] = S["rate_xy"]
+    return kw
 
 
 def make_env(student_rules=False, setup=None, camera=None, **kw):
@@ -153,9 +165,13 @@ def ckpt_setup(ck):
     return cfg.get("setup") or "none"
 
 
-def check_ckpt_setup(ck, setup, what="checkpoint"):
-    """R1: refuse a checkpoint from another setup (a student must fly in the setup it learned)."""
+def check_ckpt_setup(ck, setup, what="checkpoint", allow_parent=False):
+    """R1: refuse a checkpoint from another setup (a student must fly in the setup it learned).
+    A4: allow_parent=True (PPO --init / --resume only) also accepts the setup's "parent"."""
     have, want = ckpt_setup(ck), setup or "none"
+    parent = (SETUPS.get(setup) or {}).get("parent") if setup else None
+    if allow_parent and parent is not None and have == parent:
+        return
     if have != want:
         raise SystemExit(f"{what} was trained with setup {have!r}, but this run uses {want!r}")
 

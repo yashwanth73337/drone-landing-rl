@@ -35,6 +35,11 @@ first_s, touch_imp (hardest pad-top touch while flying, sensor mode), shin_ok (S
 success: the FIRST contact is on the pad top, before 30 s), shin_soft (shin_ok and the touch
 at most 1 m/s; our referee's impact, which is the hardest touch, so this is conservative).
 The summary of the shin suite shows three rules side by side: Shin's, Shin's + soft, ours.
+Check 2 (5 Dec 2026): every record also has the START and the END: h0 (start height above the
+pad top, m), yaw0 (drone heading minus pad heading at the start, deg), d0 (start offset, m),
+tries (start draws until the pad was in view), d_end / h_end (drone vs pad centre at the end,
+m), blind_end_s (seconds without a confident marker reading at the end of the flight). The
+summary adds lost / timeout counts by start height and by start yaw.
 --teacher view flies the privileged teacher instead of a checkpoint (no --ckpt; with --setup,
 the setup's teacher). Output: v7/results/teacher_eval/dev_teacher_<kind>_<n>[...].
 """
@@ -95,6 +100,9 @@ def run_task(task):
     try:
         for seed in task["seeds"]:
             obs, info0 = env.reset(seed=seed, options=dict(mode=task["mode"]))
+            sp = info0.get("spawn") or {}
+            psi0 = float(env.world.plat.psi)
+            last_seen = 0
             if rule is not None:
                 rule.reset()
             if teacher is not None:
@@ -118,6 +126,8 @@ def run_task(task):
                     if rt.get("seen") is not None:
                         seen += int(bool(rt["seen"]))
                         n_seen += 1
+                        if rt["seen"]:
+                            last_seen = n
                     if term or trunc:
                         break
             td = info.get("touchdown") or {}
@@ -127,6 +137,10 @@ def run_task(task):
             touch_imp = tr.get("impact_max")
             shin_ok = fc.get("kind") == "top"
             worst = max([x for x in (imp, touch_imp) if x is not None], default=None)
+            st = env.world.true_state()
+            rel = np.asarray(st["pos"]) - np.asarray(st["pad_center"])
+            yaw0 = None if "yaw" not in sp else round(float(np.degrees(
+                (float(sp["yaw"]) - psi0 + np.pi) % (2 * np.pi) - np.pi)), 1)
             out.append(dict(
                 mode=task["mode"], seed=int(seed), outcome=info["outcome"], t=int(info["t"]),
                 landed_by=td.get("reason"), impact=td.get("impact"),
@@ -138,7 +152,12 @@ def run_task(task):
                 first=fc.get("kind"), first_s=fc.get("t_s"),
                 touch_imp=None if touch_imp is None else round(float(touch_imp), 3),
                 shin_ok=bool(shin_ok),
-                shin_soft=bool(shin_ok and worst is not None and worst <= V_SOFT)))
+                shin_soft=bool(shin_ok and worst is not None and worst <= V_SOFT),
+                h0=None if "H" not in sp else round(float(sp["H"]), 2), yaw0=yaw0,
+                d0=None if "dx" not in sp else round(float(np.hypot(sp["dx"], sp["dy"])), 2),
+                tries=info0.get("tries"),
+                d_end=round(float(np.hypot(rel[0], rel[1])), 2), h_end=round(float(rel[2]), 2),
+                blind_end_s=round((n - last_seen) / 10.0, 1)))
             if rule is not None:
                 out[-1].update(rule.report())
             elif "climb" in info:
@@ -182,6 +201,29 @@ def three_rules(recs):
     return lines
 
 
+def start_table(recs):
+    """Check 2: lost / timeout / safe by start height and start yaw."""
+    lines = ["by start (Check 2):  n   safe  lost  timeout   (lost: median blind at end, s)"]
+    def row(name, sub):
+        lost = [r for r in sub if r["outcome"] == "lost"]
+        bl = np.median([r["blind_end_s"] for r in lost]) if lost else float("nan")
+        return (f"  {name:16s} {len(sub):4d} {sum(r['outcome'] == 'success' for r in sub):5d} "
+                f"{len(lost):5d} {sum(r['outcome'] == 'timeout' for r in sub):7d}   ({bl:.1f})")
+    for lo, hi in ((0, 4), (4, 6), (6, 9)):
+        sub = [r for r in recs if lo <= r["h0"] < hi]
+        if sub:
+            lines.append(row(f"height {lo}-{hi} m", sub))
+    for lo, hi in ((0, 20), (20, 40), (40, 61)):
+        sub = [r for r in recs if r["yaw0"] is not None and lo <= abs(r["yaw0"]) < hi]
+        if sub:
+            lines.append(row(f"|yaw| {lo}-{min(hi, 60)} deg", sub))
+    for lo, hi in ((0, 3), (3, 6), (6, 9)):
+        sub = [r for r in recs if lo <= r["pad_v_start"] < hi]
+        if sub:
+            lines.append(row(f"pad start {lo}-{hi}", sub))
+    return lines
+
+
 def summarize(recs, title=""):
     lines = [f"=== {title} ({len(recs)} flights) ===",
              f"{'':10s} {'safe':>9s} {'':>7s} {'95% interval':>16s}  failures"]
@@ -212,6 +254,8 @@ def summarize(recs, title=""):
                  f"flight time median {np.median([r['t'] for r in recs]) / 10:.1f} s")
     if all("shin_ok" in r for r in recs):
         lines += three_rules(recs)
+    if all(r.get("h0") is not None for r in recs):
+        lines += start_table(recs)
     return "\n".join(lines)
 
 
