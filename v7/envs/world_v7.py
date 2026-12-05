@@ -42,6 +42,18 @@ Every flight also records the FIRST contact of the drone (pad top / pad side / g
 time: info["first_contact"] = dict(kind, t_s). Shin et al. count a success at the first
 contact with the pad's upper surface (the episode ends there); our referee goes on (impact,
 tip, slide, still for 2 s). The eval script reports both.
+
+A5 (5 Dec 2026, his "both (difficulty training + zoom)"):
+  lens_schedule (World option, setup rbz): the lens ZOOMS with the height used by the gimbal
+        schedule: LENS_SCHEDULES["z120to90"] = 120 deg at <= 3 m, 90 deg at >= 5 m, linear in
+        between (set before every picture, like the gimbal tilt). Why (sandbox reading map, 400
+        poses, heights 4 to 8 m): the 120 deg lens reads the marker on 39 % of poses with the pad
+        5 to 8 m ahead and 3 % at 8 to 11 m; 90 deg at 60 deg tilt reads 99 % and 64 %. Below 3 m
+        the camera is exactly rb's (120 deg, 60 deg), so the landing view does not change.
+  reset(start_cfg=dict(h=(lo, hi), yaw_deg=Y)) (TRAINING only, difficulty levels): replaces the
+        start height range and the yaw offset of the chosen start rule for one flight (same
+        draws, so the random streams stay in step). reset(rw=...) passes the random-walk
+        strength to the pad (platform_v7). Defaults (None) = everything as before.
 """
 import numpy as np
 import pybullet as p
@@ -83,6 +95,8 @@ REST_HEIGHT = s500.REST_HEIGHT     # 0.22 m (V6: 0.152)
 # Chosen by the camera study (camera_study_v7.py) together with the lens.
 GIMBAL_SCHEDULES = {"none": None, "h3to6": (3.0, 6.0, 60.0, 45.0),
                     "k70to45": ((1.0, 70.0), (3.0, 60.0), (6.0, 45.0))}
+# A5: lens zoom by height (knots (height m, lens deg); linear between, flat outside)
+LENS_SCHEDULES = {"none": None, "z120to90": ((3.0, 120.0), (5.0, 90.0))}
 # A1: Shin et al.'s start rule (Tables I, II) and flight limit, for the shin_* test modes
 SHIN_H_RANGE = (2.0, 8.0)          # m
 SHIN_DXY_MAX = 3.0                 # m
@@ -114,7 +128,7 @@ class WorldV7(W6.World):
     def __init__(self, renderer="egl", layout=PB.DEFAULT_LAYOUT, seed=0, gains_mode="random",
                  touch="perfect", touch_cfg=None, noise=None,
                  pitch_deg=PITCH_DEG, mode="random", v_max=V_MAX, gimbal_schedule="none",
-                 lens_deg=LENS_START, cam_size=SIZE_START):
+                 lens_deg=LENS_START, cam_size=SIZE_START, lens_schedule="none"):
         assert touch in W6.TOUCH_MODES, touch
         assert gimbal_schedule in GIMBAL_SCHEDULES, gimbal_schedule
         self.gimbal_schedule = GIMBAL_SCHEDULES[gimbal_schedule]
@@ -124,7 +138,13 @@ class WorldV7(W6.World):
             assert self.gimbal_schedule[2] == self.base_pitch, "schedule must start at the base pitch"
         self.lens_deg = float(lens_deg)
         self.cam_size = (int(cam_size[0]), int(cam_size[1]))
-        self.new_lens = self.lens_deg != LENS_START or self.cam_size != SIZE_START
+        assert lens_schedule in LENS_SCHEDULES, lens_schedule
+        self.lens_schedule = LENS_SCHEDULES[lens_schedule]      # A5
+        self.lens_schedule_name = lens_schedule
+        if self.lens_schedule is not None:
+            assert self.lens_schedule[0][1] == self.lens_deg, "zoom must start at the base lens"
+        self.new_lens = (self.lens_deg != LENS_START or self.cam_size != SIZE_START
+                         or self.lens_schedule is not None)
         self.new_camera = self.gimbal_schedule is not None or self.new_lens
         assert mode in ALL_MODES, mode
         if renderer == "egl" and W6.World._egl_open > 0:
@@ -184,7 +204,8 @@ class WorldV7(W6.World):
         return measure_gimbal(img, self.cam, self.layout, self.det)
 
     # ---- episode start ----------------------------------------------------------------
-    def reset(self, pad_speed=None, spawn=None, mode=None, plan=None, start=None, horizon=None):
+    def reset(self, pad_speed=None, spawn=None, mode=None, plan=None, start=None, horizon=None,
+              start_cfg=None, rw=None):
         """New episode. pad_speed: force the pad's START speed. mode: pad path for this
         flight ("random", "straight", "wave", "corners", or an A1 test mode "shin_*"; None =
         the World's mode). plan: fixed list of driver pieces (tests). spawn: as V6 (tests only).
@@ -202,12 +223,18 @@ class WorldV7(W6.World):
         else:
             h_rng, dxy, yaw_n, v0_m, w0_m = (W6.H_RANGE, W6.DXY_MAX, W6.YAW_NOISE, W6.V0_MAX,
                                              W6.W0_MAX)
+        if start_cfg is not None:                          # A5: difficulty level (training)
+            h_rng = tuple(float(x) for x in start_cfg.get("h", h_rng))
+            assert 1.0 <= h_rng[0] < h_rng[1] <= 8.5, h_rng
+            if "yaw_deg" in start_cfg:
+                yaw_n = np.radians(float(start_cfg["yaw_deg"]))
+                assert 0.0 <= yaw_n <= np.radians(90.0)
         if self.gimbal_schedule is not None:
             self.cam.set_pitch(self.base_pitch)            # starts chosen as without the schedule
         if self.new_lens:
             self.cam.set_lens(LENS_START, SIZE_START)      # R1: ... and with the old lens and size
         self.plat.reset(self.rng_pad, xy=(0.0, 0.0), psi=0.0, v=pad_speed, mode=mode,
-                        plan=plan, v_max=self.v_max)
+                        plan=plan, v_max=self.v_max, rw=rw)
         tries, img, meas = 0, None, None
         if spawn is None:
             while True:
@@ -267,7 +294,15 @@ class WorldV7(W6.World):
         s = self.quad.state()
         if self.gimbal_schedule is not None:
             self.cam.set_pitch(scheduled_pitch(self.gimbal_schedule, self.gimbal_height(s["pos"])))
+        if self.lens_schedule is not None:                 # A5: zoom by height
+            self.cam.set_lens(self.scheduled_lens(s["pos"]))
         return self.cam.render(s["R"], s["pos"])
+
+    def scheduled_lens(self, pos):
+        """A5: lens [deg] for the drone at pos (same height as the gimbal schedule)."""
+        hs = [float(k[0]) for k in self.lens_schedule]
+        ls = [float(k[1]) for k in self.lens_schedule]
+        return float(np.interp(self.gimbal_height(pos), hs, ls))
 
     # ---- one decision (V6 World.step; only HORIZON (now self.horizon, A1), LOST_XY and the
     #      pad report differ) --

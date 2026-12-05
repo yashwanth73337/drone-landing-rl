@@ -434,3 +434,46 @@ helps, but at 8 m/s the gap is still past the reading range. PPO --resume from A
 same mix and time cost, critic re-warm 5, 200 rounds. Decided before the result: last checkpoint;
 keep only if Shin suite strict > 272/600 AND our dev >= 310/400. Risk: the S2b teacher study found
 5 m/s^2 a little worse on our paths.
+
+## 14. 5 Dec: A4 result (kept), A5 design (zoom + difficulty levels)
+
+**A4 result** (`runs/ppo_rb5_s0_a4/r0849.pt`, setup rb5). KEPT (Shin suite strict 336 > 272; our
+dev 313 >= 310):
+
+| Test (paired) | A3 | A4 | McNemar p |
+|---|---|---|---|
+| our dev, strict | 318/400 | 313/400 (78.2 %) | 0.70 |
+| Shin suite, strict | 272/600 | 336/600 | < 0.0001 |
+| Shin suite, Shin's rule | 378/600 | 417/600 (69.5 %) | < 0.0001 |
+
+Shin's rule per path (ours vs Shin et al.): random walk 81 vs 91 (ArUco) / 97; straight 73 vs 98.8;
+wave 0 vs 79.1; circle 92 vs 79.6; zigzag 82 vs 69.7; U-turn 89 vs 55.0. Our dev under Shin's rule
+94.5 %. Lost 83 (81 from starts above 6 m); timeouts 106 (83 on the wave).
+- Wave re-checked in their Fig. 9: same wave as ours (4 to 8 m/s, period ~3.2 s); their drone
+  touches down after ~6.6 s with its speed ~1.5 m/s off the pad's (read from the figure). Our
+  drone refuses such landings (shield / strict reward) -> timeouts. Paper point (touchdown rule).
+- He: "but we did not get good results right?" -> honest: not yet (no 98 %, below Shin on their
+  random walk, straight and wave). He proposed difficulty training ("make our student familiar
+  with all kinds of difficulties"); decision: "both (difficulty training + zoom)".
+
+**Sandbox reading map** (400 poses, heights 4 to 8 m, sideways +-2 m, yaw +-20 deg; confident
+marker reading by how far the pad is ahead):
+
+| camera | -1 to 2 m | 2 to 5 | 5 to 8 | 8 to 11 | 11 to 16 |
+|---|---|---|---|---|---|
+| rb now (120 deg, tilt 60 -> 45) | 39 % | 91 % | 39 % | 3 % | 0 % |
+| 90 deg, tilt 60 (Shin's camera) | 32 % | 100 % | 99 % | 64 % | 3 % |
+| 105 deg, tilt 60 | 65 % | 99 % | 87 % | 35 % | 4 % |
+
+**A5 design:**
+- Setup rbz = rb5 + zoom camera: 120 deg at <= 3 m (exactly rb's picture there: test), 90 deg at
+  >= 5 m, linear between; tilt fixed 60 deg. PPO only (the view teacher refuses it).
+- Difficulty levels for TRAINING flights (`train_ppo_v7 --difficulty`): 5 levels (start height
+  and yaw, random-walk strength 0.5 to 1.5 x Shin's, fast pad starts at levels 3 and 4); level 2
+  of shin_rw = Shin's scenario; adaptive weights 0.15 + 4p(1-p) per path and level (p = smoothed
+  strict safe rate). Table V paths stay test only.
+- Run: --resume A4 r0849 into rbz, --difficulty, mix random 0.5 + shin_rw 0.5, time cost 0.03,
+  critic re-warm 5, 300 rounds (850 to 1149). Decided before the result: last checkpoint; keep
+  only if Shin suite strict > 336/600 AND our dev >= 305/400.
+- Tests: `v7/tests/test_a5_zoom_difficulty.py` (8 tests; sandbox reading 5 to 9 m ahead at 5 to
+  8 m height: rb 3/60, rbz 18/60).

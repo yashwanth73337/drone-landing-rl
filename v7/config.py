@@ -75,6 +75,13 @@ SETUPS = {
 # 5 m/s^2. "parent": PPO may START (--init / --resume) from an rb checkpoint; everything
 # else (eval, study, DAgger) needs an rb5 checkpoint for rb5 and refuses it elsewhere.
 SETUPS["rb5"] = dict(SETUPS["rb"], rate_xy=0.5, parent="rb")
+# A5 (5 Dec 2026, his "both (difficulty training + zoom)"): rb5 with a ZOOM camera: 120 deg lens at
+# <= 3 m (exactly rb's view there: 60 deg tilt), zooming to 90 deg at >= 5 m, tilt fixed at 60 deg
+# (= Shin et al.'s camera up high). Sandbox reading map (heights 4 to 8 m, pad 5 to 8 m ahead):
+# rb 39 % -> 99 %; 8 to 11 m ahead: 3 % -> 64 %. PPO may start from an rb5 checkpoint.
+CAMERAS["z60"] = dict(lens_deg=120.0, gimbal_schedule="none", cam_size=(640, 400),
+                      lens_schedule="z120to90")
+SETUPS["rbz"] = dict(SETUPS["rb5"], camera="z60", parent="rb5")
 
 
 def setup_env_kw(setup, camera=None):
@@ -86,6 +93,8 @@ def setup_env_kw(setup, camera=None):
               blind_climb=S["blind_climb"], padacc=S["padacc"])
     if "rate_xy" in S:                                   # A4 (rb5); rb keeps the base 0.3
         kw["rate_xy"] = S["rate_xy"]
+    if cam.get("lens_schedule", "none") != "none":      # A5 (rbz); the others keep no zoom
+        kw["lens_schedule"] = cam["lens_schedule"]
     return kw
 
 
@@ -123,6 +132,8 @@ def make_teacher(kind="v7", setup=None, camera=None):
             return TeacherV7View(pitch_deg=PITCH_DEG)
         from .envs.world_v7 import GIMBAL_SCHEDULES
         cam = CAMERAS[camera or SETUPS[setup]["camera"]]
+        assert cam.get("lens_schedule", "none") == "none", \
+            "A5: the view teacher does not know the zoom (rbz is a PPO-only setup)"
         return TeacherV7View(pitch_deg=PITCH_DEG, lens_deg=cam["lens_deg"],
                              schedule=GIMBAL_SCHEDULES[cam["gimbal_schedule"]],
                              h_max=SETUPS[setup]["view_h_max"])

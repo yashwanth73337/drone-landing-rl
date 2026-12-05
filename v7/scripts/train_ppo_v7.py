@@ -65,6 +65,15 @@ A3 (4 Dec 2026, his "yes": fine-tune rb on a mix + a bigger time cost; paper pla
 A4 (5 Dec 2026): --setup rb5 = rb with the 5 m/s^2 speed-change limit (v7.config). --init and
 --resume may start from an rb checkpoint (the setup's "parent"); the new checkpoints are rb5.
 Use --critic-rewarm (the drone answers faster, so the values change).
+A5 (5 Dec 2026, his "both (difficulty training + zoom)"): --difficulty turns on DIFFICULTY LEVELS
+for the TRAINING flights (exams and every test unchanged). Each training flight draws its path from
+--train-mix, then a level 0..4 (LEVELS below: start height and yaw offset, random-walk strength, a
+fast pad start), with weights that ADAPT every round to what the student still fails sometimes:
+weight = 0.15 + 4 p (1 - p), p = smoothed safe rate (our strict rule) of that path and level
+(EMA 0.05, starts at 0.5). Mastered (p ~ 1) and hopeless (p ~ 0) levels get the floor 0.15;
+p = 0.5 gets 1.15. Level 2 of shin_rw is exactly Shin et al.'s training scenario. The Table V
+paths stay test only. The curriculum state is saved in every checkpoint and restored on --resume.
+--setup rbz (A5) = rb5 with the zoom camera (v7.config); PPO may start from an rb5 checkpoint.
 Checkpoints: v7/results/runs/<name>/last.pt every round, r<round>.pt at each exam ("model" =
 the student, so eval_student_v7 reads them as they are), metrics.csv, exam_r<round>.csv.
 
@@ -92,6 +101,75 @@ DEV_SEED0 = 30000
 PATHS = ("random", "straight", "wave", "corners")
 EXAM_SHIN_SEED0 = 34000                # A3: exam seeds for shin_rw (dev 32000+, final 41000+)
 EXAM_PATHS = PATHS + ("shin_rw",)
+
+
+# A5: difficulty levels of TRAINING flights. h: start height range (m); yaw_deg: start yaw offset
+# (+-); rw: random-walk strength (shin_rw only; scale 1 = Shin's); pad: pad START speed range m/s
+# (None = the path's own draw; shin_rw is capped at its 8 m/s).
+LEVELS = (
+    dict(h=(2.0, 5.0), yaw_deg=10.0, rw=dict(scale=0.5), pad=None),
+    dict(h=(2.0, 6.5), yaw_deg=30.0, rw=dict(scale=0.75), pad=None),
+    dict(h=(2.0, 8.0), yaw_deg=60.0, rw=dict(scale=1.0), pad=None),          # = Shin's scenario
+    dict(h=(4.0, 8.0), yaw_deg=60.0, rw=dict(scale=1.25), pad=(5.0, 9.0)),
+    dict(h=(6.0, 8.0), yaw_deg=60.0, rw=dict(scale=1.5, w_max_deg=45.0), pad=(7.0, 9.0)),
+)
+CURR_FLOOR, CURR_EMA = 0.15, 0.05
+
+
+class Curriculum:
+    """A5: smoothed safe rate per (path, level) -> level weights per path."""
+
+    def __init__(self, modes, state=None):
+        self.modes = tuple(modes)
+        self.p = {m: [0.5] * len(LEVELS) for m in self.modes}
+        self.n = {m: [0] * len(LEVELS) for m in self.modes}
+        if state:
+            for m in self.modes:
+                if m in state["p"]:
+                    self.p[m] = [float(x) for x in state["p"][m]]
+                    self.n[m] = [int(x) for x in state["n"][m]]
+
+    def update(self, flights):
+        for f in flights:
+            m, lv = f.get("mode"), f.get("level")
+            if lv is None or m not in self.p:
+                continue
+            ok = 1.0 if f["outcome"] == "success" else 0.0
+            self.p[m][lv] += CURR_EMA * (ok - self.p[m][lv])
+            self.n[m][lv] += 1
+
+    def weights(self):
+        out = {}
+        for m in self.modes:
+            w = np.array([CURR_FLOOR + 4.0 * q * (1.0 - q) for q in self.p[m]])
+            out[m] = (w / w.sum()).tolist()
+        return out
+
+    def state(self):
+        return dict(p={m: [round(x, 4) for x in v] for m, v in self.p.items()},
+                    n={m: list(v) for m, v in self.n.items()})
+
+    def line(self, rnd):
+        w = self.weights()
+        parts = [f"{m}: " + " ".join(f"L{i} {100 * self.p[m][i]:.0f}%/{100 * w[m][i]:.0f}%"
+                                     for i in range(len(LEVELS))) for m in self.modes]
+        return f"[curr] round {rnd} (safe rate / share): " + " | ".join(parts)
+
+
+def flight_options(mode, level, rng):
+    """A5: env.reset options of one training flight at a difficulty level (uses rng only for
+    the pad start speed of levels that set one)."""
+    L = LEVELS[level]
+    opt = dict(mode=mode, start_cfg=dict(h=L["h"], yaw_deg=L["yaw_deg"]))
+    if mode == "shin_rw":
+        opt["start"] = "shin"
+        opt["rw"] = dict(L["rw"])
+    if L["pad"] is not None:
+        lo, hi = L["pad"]
+        if mode == "shin_rw":
+            hi = min(hi, 8.0)
+        opt["pad_speed"] = float(rng.uniform(lo, hi))
+    return opt
 
 
 def parse_mix(text):
@@ -166,7 +244,7 @@ def fly_clean(env, student, mode, seed):
 
 # ------------------------------------------------------------------ worker process
 def worker(w, cmd_q, res_q, renderer, sigma, run_seed, reward_source="camera", gimbal_schedule="none",
-           setup=None, mix="random:1", time_penalty=None):
+           setup=None, mix="random:1", time_penalty=None, difficulty=False):
     import torch
     torch.set_num_threads(1)
     from v6_drop.learn import ppo as PPO
@@ -175,7 +253,9 @@ def worker(w, cmd_q, res_q, renderer, sigma, run_seed, reward_source="camera", g
                        time_penalty=time_penalty)
     rng = np.random.default_rng([int(run_seed), w, 11])
     mix_modes, mix_p = parse_mix(mix)                   # A3
-    rng_mix = np.random.default_rng([int(run_seed), w, 23]) if len(mix_modes) > 1 else None
+    rng_mix = (np.random.default_rng([int(run_seed), w, 23]) if len(mix_modes) > 1 or difficulty
+               else None)
+    level_w = None                                       # A5: level weights from the learner
     ep_count, need_reset, obs, hc = 0, True, None, None
     ep = {}
     try:
@@ -190,7 +270,9 @@ def worker(w, cmd_q, res_q, renderer, sigma, run_seed, reward_source="camera", g
                 need_reset = True                       # the training flight was interrupted
                 res_q.put(("exam", w, rows))
                 continue
-            _, sd, T = msg                              # "collect"
+            _, sd, T = msg[:3]                          # "collect" (A5: + level weights)
+            if len(msg) > 3:
+                level_w = msg[3]
             model.load_state_dict(sd)
             keys = ("image", "state", "priv", "move_raw", "drop", "logp", "value", "start",
                     "h", "c", "reward", "terminated", "truncated", "boot", "p_drop")
@@ -201,12 +283,19 @@ def worker(w, cmd_q, res_q, renderer, sigma, run_seed, reward_source="camera", g
                 if need_reset:
                     seed = train_seed(w, ep_count)
                     ep_count += 1
-                    mode = (mix_modes[0] if rng_mix is None
+                    mode = (mix_modes[0] if len(mix_modes) == 1
                             else mix_modes[int(rng_mix.choice(len(mix_modes), p=mix_p))])
-                    obs, info0 = env.reset(seed=seed, options=dict(mode=mode))
+                    level = None
+                    if difficulty:                      # A5: a level for this flight
+                        lw = level_w[mode] if level_w else [1.0 / len(LEVELS)] * len(LEVELS)
+                        level = int(rng_mix.choice(len(LEVELS), p=lw))
+                        options = flight_options(mode, level, rng_mix)
+                    else:
+                        options = dict(mode=mode)
+                    obs, info0 = env.reset(seed=seed, options=options)
                     hc = model.zero_hc()
-                    ep = dict(seed=seed, mode=mode, pad_speed=round(float(info0["pad_speed"]), 3),
-                              ret=0.0, steps=0)
+                    ep = dict(seed=seed, mode=mode, level=level,
+                              pad_speed=round(float(info0["pad_speed"]), 3), ret=0.0, steps=0)
                     need_reset, start = False, 1
                 buf["h"].append(hc[0][0, 0].numpy().copy())
                 buf["c"].append(hc[1][0, 0].numpy().copy())
@@ -315,6 +404,8 @@ def main(argv=None):
     ap.add_argument("--time-penalty", type=float, default=None,
                     help="A3: reward time cost per step (default None = 0.01, as before)")
     ap.add_argument("--exam-shin", type=int, default=0, help="A3: shin_rw exam flights (seeds 34000+)")
+    ap.add_argument("--difficulty", action="store_true",
+                    help="A5: adaptive difficulty levels for the training flights (LEVELS)")
     ap.add_argument("--renderer", choices=["egl", "tiny"], default="egl")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--seed", type=int, default=0)
@@ -362,8 +453,15 @@ def main(argv=None):
           + (f"; TRAIN MIX {dict(zip(mix_modes, np.round(mix_p, 3).tolist()))}" if len(mix_modes) > 1
              or mix_modes != ("random",) else "")
           + (f"; TIME PENALTY {a.time_penalty}" if a.time_penalty is not None else "")
-          + (f"; exam + {a.exam_shin} shin_rw" if a.exam_shin else ""),
+          + (f"; exam + {a.exam_shin} shin_rw" if a.exam_shin else "")
+          + (f"; DIFFICULTY LEVELS {len(LEVELS)} (adaptive)" if a.difficulty else ""),
           flush=True)
+    curr = None
+    if a.difficulty:                                     # A5
+        old = (ck.get("config") or {}).get("curriculum") if a.resume else None
+        curr = Curriculum(mix_modes, old)
+        print(f"[curr] {'restored from the checkpoint' if old else 'new'}; " + curr.line(start - 1)[7:],
+              flush=True)
     cfg = dict(vars(a), version="v7", training_seed0=ROLL_SEED0, dev_seed0=DEV_SEED0, start_round=start)
     json.dump(cfg, open(os.path.join(out, "config.json"), "w"), indent=1)
 
@@ -371,7 +469,8 @@ def main(argv=None):
     cmd_qs = [ctx.Queue() for _ in range(a.workers)]
     res_q = ctx.Queue()
     procs = [ctx.Process(target=worker, args=(w, cmd_qs[w], res_q, a.renderer, a.sigma, a.seed, a.reward_source,
-                                              a.gimbal_schedule, a.setup, a.train_mix, a.time_penalty),
+                                              a.gimbal_schedule, a.setup, a.train_mix, a.time_penalty,
+                                              a.difficulty),
                          daemon=True)
              for w in range(a.workers)]
     for p in procs:
@@ -394,11 +493,14 @@ def main(argv=None):
             t0 = time.time()
             sd = T6.cpu_state(model)
             for q in cmd_qs:
-                q.put(("collect", sd, a.steps))
+                q.put(("collect", sd, a.steps) if curr is None else ("collect", sd, a.steps, curr.weights()))
             res = T6.gather(res_q, a.workers, "roll")
             t1 = time.time()
             roll = {key: np.stack([r[0][key] for r in res]) for key in res[0][0]}
             flights = [f for r in res for f in r[2]]
+            if curr is not None:
+                curr.update(flights)
+                cfg["curriculum"] = curr.state()                 # saved in every checkpoint
             adv, tgt = zip(*[PPO.gae(r[0]["reward"], r[0]["value"], r[0]["terminated"], r[0]["truncated"],
                                      r[0]["boot"], r[1], a.gamma, a.lam) for r in res])
             adv, tgt = np.stack(adv), np.stack(tgt)
@@ -432,6 +534,8 @@ def main(argv=None):
                        shin_safe=sum(f.get("mode") == "shin_rw" and f["outcome"] == "success"
                                      for f in flights),
                        vetoes=sum(r[3] for r in res),
+                       levels=" ".join(f"{i}:{sum(f.get('level') == i for f in flights)}"
+                                       for i in range(len(LEVELS))) if curr is not None else "",
                        ret=round(float(np.mean([f["ret"] for f in flights])), 2) if nf else None,
                        ev=round(ev, 3), v_loss=round(m["v_loss"], 4),
                        pg_loss=round(m.get("pg_loss", 0.0), 4), kl=round(m.get("kl", 0.0), 5),
@@ -460,6 +564,8 @@ def main(argv=None):
                 rows = run_exam(cmd_qs, res_q, model, a.exam_n, a.exam_shin)
                 line, k_safe = exam_line(rows, rnd)
                 print(line, flush=True)
+                if curr is not None:
+                    print(curr.line(rnd), flush=True)
                 tag = f"r{rnd:04d}"
                 T6.save(os.path.join(out, tag + ".pt"), model, opt_a, opt_c, rnd, steps, ppo_start, ev_last, cfg)
                 with open(os.path.join(out, f"exam_{tag}.csv"), "w", newline="") as f:

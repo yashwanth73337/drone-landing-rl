@@ -50,6 +50,10 @@ cases stay TEST ONLY (as for them: one policy, no retraining).
   "shin_uturn"     5 m/s; 1.5 s straight, then a 180 deg turn at ~25 deg/s (radius 11.5 m),
                    then straight
   (Their "boat" case is a vertical heave: our pad is flat, so it is not copied.)
+A5 (5 Dec 2026, difficulty training): reset(rw=dict(scale=s, w_max_deg=W)) makes the random walk
+harsher or gentler for one TRAINING flight: speed steps U(-0.5 s, 0.5 s) m/s and turn-rate steps
+U(-3 s, 3 s) deg/s per 0.1 s, turn rate kept within +-W deg/s. Default (None) = Shin's numbers
+(s = 1, W = 30), so every test flight is unchanged.
 """
 import numpy as np
 import pybullet as p
@@ -138,8 +142,13 @@ class Driver:
     When the list runs out: "random" draws new pieces, the named modes repeat their pattern.
     """
 
-    def __init__(self, mode, rng, plan=None, cruise=None, wave=None, v_max=V_MAX):
+    def __init__(self, mode, rng, plan=None, cruise=None, wave=None, v_max=V_MAX, rw=None):
         self.mode, self.rng, self.v_max = mode, rng, float(v_max)
+        rw = rw or {}                                  # A5: random-walk strength (training)
+        s = float(rw.get("scale", 1.0))
+        assert 0.0 < s <= 3.0, s
+        self.rw_dv, self.rw_dw = SHIN_RW_DV * s, SHIN_RW_DW * s
+        self.rw_wmax = np.radians(float(rw["w_max_deg"])) if "w_max_deg" in rw else SHIN_RW_W_MAX
         self.queue = list(plan) if plan is not None else []
         self.fixed = plan is not None
         self.cruise = cruise          # corners: speed to return to
@@ -238,11 +247,11 @@ class Driver:
                 n = int(round(SHIN_RW_DT / dt))
                 if self.rw_k % n == 0:                              # a new 0.1 s step
                     r = self.rng
-                    dv = r.uniform(-SHIN_RW_DV, SHIN_RW_DV)
-                    dw = r.uniform(-SHIN_RW_DW, SHIN_RW_DW)
+                    dv = r.uniform(-self.rw_dv, self.rw_dv)
+                    dw = r.uniform(-self.rw_dw, self.rw_dw)
                     v_t = min(max(v + dv, 0.0), self.v_max)
                     self.rw_a = (v_t - v) / (n * dt)
-                    self.rw_w = float(np.clip(self.rw_w + dw, -SHIN_RW_W_MAX, SHIN_RW_W_MAX))
+                    self.rw_w = float(np.clip(self.rw_w + dw, -self.rw_wmax, self.rw_wmax))
                 self.rw_k += 1
                 return float(self.rw_a), float(self.rw_w)
             self.cur = None                                         # piece done -> next one
@@ -267,10 +276,13 @@ class PlatformV7:
         self.sync()
 
     # ---- episode start ----------------------------------------------------------------
-    def reset(self, rng, xy=(0.0, 0.0), psi=0.0, v=None, mode="random", plan=None, v_max=V_MAX):
+    def reset(self, rng, xy=(0.0, 0.0), psi=0.0, v=None, mode="random", plan=None, v_max=V_MAX,
+              rw=None):
         """Takes exactly two draws from rng: the start speed and the plan seed.
         v: force the start speed (tests, evaluation). plan: fixed list of pieces (tests).
-        v_max: top pad speed for this flight (default V_MAX = 9 m/s)."""
+        v_max: top pad speed for this flight (default V_MAX = 9 m/s).
+        rw (A5, training only): random-walk strength dict(scale, w_max_deg); None = Shin's."""
+        assert rw is None or mode == "shin_rw", "rw strength is for the random walk only"
         assert mode in ALL_MODES, mode
         assert v_max > 4.0, "corners mode cruises at U(4, v_max)"
         if mode in TEST_MODES:
@@ -294,7 +306,7 @@ class PlatformV7:
         if mode == "wave" and plan is None:
             amp = prng.uniform(*WAVE_AMP)
             wave = (amp, wave_period(max(self.v, V_WAVE_MIN), amp))
-        self.driver = Driver(mode, prng, plan=plan, cruise=self.v, wave=wave, v_max=self.v_max)
+        self.driver = Driver(mode, prng, plan=plan, cruise=self.v, wave=wave, v_max=self.v_max, rw=rw)
         self.driver.name = "start"
         self.sync()
 

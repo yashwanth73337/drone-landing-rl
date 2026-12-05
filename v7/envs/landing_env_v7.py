@@ -36,6 +36,8 @@ R1 (26 Nov 2026, rebuild "rb"; every option below is OFF by default = every earl
 A1 (4 Dec 2026): reset options "start" and "horizon" are passed to the world (Shin et al. test
 scenarios, TEST ONLY; None = from the pad mode, so every earlier call is unchanged).
 A3 (4 Dec 2026): time_penalty (reward time cost per step; None = 0.01, as before).
+A5 (5 Dec 2026): lens_schedule (zoom by height, world_v7); reset options "start_cfg" and "rw"
+(difficulty levels, training only). Defaults = as before.
 """
 import gymnasium as gym
 import numpy as np
@@ -71,7 +73,7 @@ class LandingEnvV7(E6.LandingEnv):
                  touch="perfect", touch_cfg=None, air_drop_bonus=False, sensor_noise=None,
                  veto_cost=0.0, pitch_deg=PITCH_DEG, mode="random", v_max=V_MAX, rate_xy=0.3,
                  gimbal_schedule="none", lens_deg=90.0, blind_climb=None, padacc=False,
-                 cam_size=(512, 320), time_penalty=None):
+                 cam_size=(512, 320), time_penalty=None, lens_schedule="none"):
         gym.Env.__init__(self)
         assert rate_xy in RATE_XY_OPTIONS, rate_xy
         self.headless = bool(headless)
@@ -91,7 +93,8 @@ class LandingEnvV7(E6.LandingEnv):
         self.world = WorldV7(renderer=renderer, layout=layout, seed=seed, gains_mode=gains_mode,
                              touch=touch, touch_cfg=touch_cfg, noise=self.noise,
                              pitch_deg=pitch_deg, mode=mode, v_max=v_max,
-                             gimbal_schedule=gimbal_schedule, lens_deg=lens_deg, cam_size=cam_size)
+                             gimbal_schedule=gimbal_schedule, lens_deg=lens_deg, cam_size=cam_size,
+                             lens_schedule=lens_schedule)                      # A5: zoom
         self.climb = None
         if blind_climb is not None:
             assert not self.headless, "the blind-climb rule needs camera images"
@@ -144,7 +147,8 @@ class LandingEnvV7(E6.LandingEnv):
         options = options or {}
         out = self.world.reset(pad_speed=options.get("pad_speed"), spawn=options.get("spawn"),
                                mode=options.get("mode"), plan=options.get("plan"),
-                               start=options.get("start"), horizon=options.get("horizon"))  # A1
+                               start=options.get("start"), horizon=options.get("horizon"),  # A1
+                               start_cfg=options.get("start_cfg"), rw=options.get("rw"))    # A5
         s = self.world.true_state()
         yaw = np.arctan2(s["R"][1, 0], s["R"][0, 0])
         v_head = yaw_rotation(yaw).T @ s["v"]
