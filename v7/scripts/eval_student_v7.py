@@ -40,6 +40,8 @@ pad top, m), yaw0 (drone heading minus pad heading at the start, deg), d0 (start
 tries (start draws until the pad was in view), d_end / h_end (drone vs pad centre at the end,
 m), blind_end_s (seconds without a confident marker reading at the end of the flight). The
 summary adds lost / timeout counts by start height and by start yaw.
+A7 (6 Dec 2026): students are loaded with v7.learn.student_v7.load_student (old checkpoints fly
+exactly as before; rbzk checkpoints get their filter inputs); --setup rbzk.
 --teacher view flies the privileged teacher instead of a checkpoint (no --ckpt; with --setup,
 the setup's teacher). Output: v7/results/teacher_eval/dev_teacher_<kind>_<n>[...].
 """
@@ -74,8 +76,8 @@ def wilson(k, n, z=1.96):
 def run_task(task):
     """task: dict(ckpt, mode, seeds, device). One env and one student per task."""
     import torch
-    from v6_drop.scripts.eval_student import load
     from v7.config import make_env
+    from v7.learn.student_v7 import load_student as load      # A7: also widened (rbzk) students
     torch.set_num_threads(1)
     device = task.get("device") or ("cuda" if torch.cuda.is_available() else "cpu")
     setup = task.get("setup")

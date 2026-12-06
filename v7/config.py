@@ -82,6 +82,12 @@ SETUPS["rb5"] = dict(SETUPS["rb"], rate_xy=0.5, parent="rb")
 CAMERAS["z60"] = dict(lens_deg=120.0, gimbal_schedule="none", cam_size=(640, 400),
                       lens_schedule="z120to90")
 SETUPS["rbz"] = dict(SETUPS["rb5"], camera="z60", parent="rb5")
+# A7 (6 Dec 2026, his "yes" after the Step 1 diagnostic): rbz + the PadKF filter numbers appended
+# to the student's state (11 -> 21; v7/envs/pad_kf_v7.py, v7/learn/student_v7.py). Step 1 (A6, 40
+# dev flights): filter speed error near the pad median 0.13 to 0.16 m/s when read; failed landings
+# arrive with 0.82 m/s mismatch vs 0.47 for safe ones. PPO may start from an rbz checkpoint (the
+# student is widened with the new layer at zero, so it first flies exactly like A6).
+SETUPS["rbzk"] = dict(SETUPS["rbz"], kf=True, parent="rbz")
 
 
 def setup_env_kw(setup, camera=None):
@@ -95,6 +101,8 @@ def setup_env_kw(setup, camera=None):
         kw["rate_xy"] = S["rate_xy"]
     if cam.get("lens_schedule", "none") != "none":      # A5 (rbz); the others keep no zoom
         kw["lens_schedule"] = cam["lens_schedule"]
+    if S.get("kf"):                                      # A7 (rbzk)
+        kw["kf"] = True
     return kw
 
 

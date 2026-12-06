@@ -74,6 +74,10 @@ weight = 0.15 + 4 p (1 - p), p = smoothed safe rate (our strict rule) of that pa
 p = 0.5 gets 1.15. Level 2 of shin_rw is exactly Shin et al.'s training scenario. The Table V
 paths stay test only. The curriculum state is saved in every checkpoint and restored on --resume.
 --setup rbz (A5) = rb5 with the zoom camera (v7.config); PPO may start from an rb5 checkpoint.
+A7 (6 Dec 2026): --setup rbzk = rbz + the PadKF filter numbers in the student's state (11 -> 21;
+v7/learn/student_v7.py). Starting from an rbz checkpoint WIDENS the student: a new small layer for
+the filter numbers starts at zero, so the first rounds fly exactly like the old student; the old
+weights keep their Adam state, the new layer gets its own Adam group.
 Checkpoints: v7/results/runs/<name>/last.pt every round, r<round>.pt at each exam ("model" =
 the student, so eval_student_v7 reads them as they are), metrics.csv, exam_r<round>.csv.
 
@@ -244,11 +248,12 @@ def fly_clean(env, student, mode, seed):
 
 # ------------------------------------------------------------------ worker process
 def worker(w, cmd_q, res_q, renderer, sigma, run_seed, reward_source="camera", gimbal_schedule="none",
-           setup=None, mix="random:1", time_penalty=None, difficulty=False):
+           setup=None, mix="random:1", time_penalty=None, difficulty=False, kf_dim=0, size=256):
     import torch
     torch.set_num_threads(1)
     from v6_drop.learn import ppo as PPO
-    model = PPO.ActorCritic(sigma_n=sigma_norm(sigma)).eval()
+    from v7.learn.student_v7 import ActorCriticV7, StudentV7
+    model = ActorCriticV7(student=StudentV7(size, kf_dim), sigma_n=sigma_norm(sigma)).eval()
     env = make_env_ppo(renderer, reward_source=reward_source, gimbal_schedule=gimbal_schedule, setup=setup,
                        time_penalty=time_penalty)
     rng = np.random.default_rng([int(run_seed), w, 11])
@@ -423,23 +428,35 @@ def main(argv=None):
     device = torch.device(a.device)
     act_scale = np.array([VXY_MAX, VXY_MAX, VZ_MAX, YAW_RATE_MAX])
 
-    model = PPO.ActorCritic(sigma_n=sigma_norm(a.sigma)).to(device)
-    opt_a = torch.optim.Adam(model.actor_parameters(), lr=0.0)
+    from v7.envs.pad_kf_v7 import KF_DIM
+    from v7.learn.student_v7 import ActorCriticV7, kf_dim_of, student_from_state
+    kf_dim = KF_DIM if (a.setup and SETUPS[a.setup].get("kf")) else 0          # A7
+    ck = torch.load(a.init or a.resume, map_location=device, weights_only=False)
+    check_ckpt_setup(ck, a.setup, "--init" if a.init else "--resume", allow_parent=True)  # A4: rb -> rb5
+    size = int(ck["size"])
+    widened = bool(kf_dim) and kf_dim_of(ck["model"]) == 0
+    student = student_from_state(ck["model"], size, kf_dim)
+    model = ActorCriticV7(student=student, sigma_n=sigma_norm(a.sigma)).to(device)
+    opt_a = torch.optim.Adam(student.base_parameters() + [model.log_std], lr=0.0)
     opt_c = torch.optim.Adam(model.critic.parameters(), lr=a.lr_critic)
     start, steps, ppo_start, ev_last = 0, 0, None, float("nan")
     if a.init:
-        ck = torch.load(a.init, map_location=device, weights_only=False)
-        check_ckpt_setup(ck, a.setup, "--init", allow_parent=True)          # A4: rb -> rb5
-        model.student.load_state_dict(ck["model"])
+        if kf_dim:
+            opt_a.add_param_group(dict(params=student.kf_parameters()))
         print(f"[ppo] actor from {os.path.abspath(a.init)}"
-              + (" (its helper head is not used)" if "aux" in ck else "") + "; critic NEW", flush=True)
+              + (" (its helper head is not used)" if "aux" in ck else "")
+              + (" WIDENED with the filter inputs (new layer at zero)" if widened else "") + "; critic NEW",
+              flush=True)
     else:
-        ck = torch.load(a.resume, map_location=device, weights_only=False)
-        check_ckpt_setup(ck, a.setup, "--resume", allow_parent=True)        # A4: rb -> rb5
-        model.student.load_state_dict(ck["model"])
         model.log_std.data.copy_(ck["log_std"].to(device))
         model.critic.load_state_dict(ck["critic"])
+        if kf_dim and not widened:
+            opt_a.add_param_group(dict(params=student.kf_parameters()))
         opt_a.load_state_dict(ck["opt_actor"])
+        if widened:
+            opt_a.add_param_group(dict(params=student.kf_parameters()))
+            print("[ppo] student WIDENED with the filter inputs (new layer at zero: flies as before)",
+                  flush=True)
         opt_c.load_state_dict(ck["opt_critic"])
         start, steps, ppo_start, ev_last = ck["round"] + 1, ck["steps"], ck["ppo_start"], ck["ev_last"]
         print(f"[ppo] resumed {os.path.abspath(a.resume)} at round {start}", flush=True)
@@ -470,7 +487,7 @@ def main(argv=None):
     res_q = ctx.Queue()
     procs = [ctx.Process(target=worker, args=(w, cmd_qs[w], res_q, a.renderer, a.sigma, a.seed, a.reward_source,
                                               a.gimbal_schedule, a.setup, a.train_mix, a.time_penalty,
-                                              a.difficulty),
+                                              a.difficulty, kf_dim, size),
                          daemon=True)
              for w in range(a.workers)]
     for p in procs:

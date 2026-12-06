@@ -38,6 +38,10 @@ scenarios, TEST ONLY; None = from the pad mode, so every earlier call is unchang
 A3 (4 Dec 2026): time_penalty (reward time cost per step; None = 0.01, as before).
 A5 (5 Dec 2026): lens_schedule (zoom by height, world_v7); reset options "start_cfg" and "rw"
 (difficulty levels, training only). Defaults = as before.
+A7 (6 Dec 2026): kf=True (setup rbzk) runs the PadKF on the drone's own marker readings every
+frame and appends its 10 numbers (pad_kf_v7.features) to "state" (11 -> 21). Then the marker is
+read BEFORE the observation is built (same reading, used for the filter); kf=False keeps the old
+order and the old 11 numbers exactly.
 """
 import gymnasium as gym
 import numpy as np
@@ -50,6 +54,7 @@ from v6_drop.envs.landing_env import ACTOR_KEYS, CRITIC_KEYS, OBS_H, OBS_W, rate
 from v6_drop.envs.lee_controller import yaw_rotation
 from v6_drop.envs.sensor_noise import SensorNoise, R_to_quat
 
+from . import pad_kf_v7 as KF
 from .gimbal_camera import PITCH_DEG
 from .platform_v7 import V_MAX
 from .reward_v7 import RewardV7, geometry_from_body
@@ -73,7 +78,7 @@ class LandingEnvV7(E6.LandingEnv):
                  touch="perfect", touch_cfg=None, air_drop_bonus=False, sensor_noise=None,
                  veto_cost=0.0, pitch_deg=PITCH_DEG, mode="random", v_max=V_MAX, rate_xy=0.3,
                  gimbal_schedule="none", lens_deg=90.0, blind_climb=None, padacc=False,
-                 cam_size=(512, 320), time_penalty=None, lens_schedule="none"):
+                 cam_size=(512, 320), time_penalty=None, lens_schedule="none", kf=False):
         gym.Env.__init__(self)
         assert rate_xy in RATE_XY_OPTIONS, rate_xy
         self.headless = bool(headless)
@@ -101,10 +106,14 @@ class LandingEnvV7(E6.LandingEnv):
             from .blind_climb_v7 import BlindClimb
             self.climb = BlindClimb(**dict(blind_climb))
         self.padacc = bool(padacc)
+        self.kf = KF.PadKF() if kf else None                # A7
+        self.kf_out = None
+        if kf:
+            assert not self.headless, "the filter needs camera readings"
         f32 = np.float32
         self.observation_space = spaces.Dict({
             "image": spaces.Box(0, 255, (OBS_H, OBS_W), np.uint8),
-            "state": spaces.Box(-np.inf, np.inf, (11,), f32),
+            "state": spaces.Box(-np.inf, np.inf, (11 + (KF.KF_DIM if kf else 0),), f32),
             "priv": spaces.Box(-np.inf, np.inf, (8,), f32),
             **({"padacc": spaces.Box(-np.inf, np.inf, (3,), f32)} if self.padacc else {}),
         })
@@ -123,6 +132,8 @@ class LandingEnvV7(E6.LandingEnv):
         if q[3] < 0:
             q = -q
         state = np.concatenate([(R.T @ v) / self.vel_scale, q, self.applied / self.act_scale])
+        if self.kf is not None:                            # A7: + the filter's 10 numbers
+            state = np.concatenate([state, KF.features(self.kf_out)])
         priv = np.concatenate([s["rel_pos_body"], s["rel_vel_body"],
                                [self.world.plat.v],
                                [s["pos"][2] - s["pad_center"][2]]]) / self.priv_scale
@@ -160,6 +171,9 @@ class LandingEnvV7(E6.LandingEnv):
         self.last_frame = None if self.headless else out["image"]
         self.reward_fn.reset(out["measurement"], s)
         self.last_meas = out["measurement"]
+        if self.kf is not None:                            # A7
+            self.kf.reset()
+            self.kf_out = self.kf.step(*self.own(), out["measurement"])
         self.world.set_camera_feet(self.cam_feet(out["measurement"]))
         if self.climb is not None:
             self.climb.reset()
@@ -214,9 +228,15 @@ class LandingEnvV7(E6.LandingEnv):
         if self.noise is not None:
             img = self.noise.image(img)
         self.last_frame = img
-        obs = self._obs(img)
-        if info["outcome"] is None:
-            meas = self.world.measure(img)
+        if self.kf is None:
+            obs = self._obs(img)
+            if info["outcome"] is None:
+                meas = self.world.measure(img)
+        else:                                              # A7: read first, filter, then observe
+            if info["outcome"] is None:
+                meas = self.world.measure(img)
+            self.kf_out = self.kf.step(*self.own(), meas)
+            obs = self._obs(img)
         self.last_meas = meas
         self.world.set_camera_feet(self.cam_feet(meas))
         reward, terms = self.reward_fn.step(meas, self.world.true_state(), info["outcome"],

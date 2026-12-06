@@ -477,3 +477,50 @@ marker reading by how far the pad is ahead):
   only if Shin suite strict > 336/600 AND our dev >= 305/400.
 - Tests: `v7/tests/test_a5_zoom_difficulty.py` (8 tests; sandbox reading 5 to 9 m ahead at 5 to
   8 m height: rb 3/60, rbz 18/60).
+
+## 15. 6 Dec: A5 (failed rule), A6 (failed rule narrowly), Step 1 filter check, A7 design
+
+**A5** (`runs/ppo_rbz_s0_a5b/r1149.pt`; power cut at round 978, resumed into `_a5b`): Shin suite
+strict 361/600 (A4 336, p 0.085), Shin's rule 484/600 (80.7 %); our dev 273/400 (A4 313,
+p 0.0002) -> FAILED the rule (>= 305). Lost on the Shin suite 83 -> 1 (the zoom works). Dev
+failures: slides 50, side crashes 32, tip-overs 31 (the difficulty trainer gave our dev-like
+flights only ~10 % of the practice).
+
+**A6** (polish: `--resume` A5 r1149, difficulty OFF, 150 rounds, `runs/ppo_rbz_s0_a6/r1299.pt`):
+
+| Test | A4 | A5 | A6 |
+|---|---|---|---|
+| our dev, strict | 313 | 273 | 299 (vs A4 p 0.21) |
+| Shin suite, strict | 336 | 361 | 370 (vs A4 p 0.017) |
+| Shin suite, Shin's rule | 417 | 484 | 489 (81.5 %) |
+
+A6 under Shin's rule: random walk 91 (Shin 91 ArUco / 97), straight 97 (98.8), wave 2 (79.1),
+circle 100 (79.6), zigzag 99 (69.7), U-turn 100 (55.0); our dev 96.2 %. FAILED the rule by 6
+flights (299 < 305). Decision on A4 vs A6 postponed: he asked for a further improvement first.
+
+**Step 1 (filter check, `v7/scripts/diag_kf_v7.py`, A6, 40 dev flights).** The student sees only
+the 256 x 160 picture + its own state; the full-resolution marker reading went only to the safety
+rules. PadKF (constant-acceleration Kalman filter on the drone's own readings): speed error near
+the pad (< 2 m) median 0.13 to 0.16 m/s when read (90 %: ~0.4); marker read 100 % at 1 to 2 m,
+95 % at 0.5 to 1 m, 63 % below 0.5 m. Just before the first contact: safe landings arrive with
+0.47 m/s true horizontal mismatch (filter error 0.12), failed ones (slide / tip / side) with 0.82
+(90 %: 1.64; marker read in the last 0.5 s only 64 %). Both parts of the agreed rule hold ->
+build A7. (Teacher preview in the sandbox: read 99 %, error 0.08, safe mismatch 0.10.)
+
+**A7 design:** setup rbzk = rbz + the filter's 10 numbers appended to the student's state (11 -> 21:
+relative position, relative speed, pad acceleration x/y, age, flag). StudentV7: the numbers go
+through a new small net (10 -> 64 -> 256, last layer starts at zero, output x 10) added to the
+picture features; widened from A6 it first flies exactly like A6. Not privileged: the same onboard
+marker readings the safety rules already use. Run: --resume A6 r1299 into rbzk, difficulty off,
+same mix and time cost, 250 rounds (1300 to 1549). Tests: `v7/tests/test_a7_kf_student.py`.
+
+## 16. 6 Dec: A7 result (failed), V7 ends -> V8
+
+**A7** (`runs/ppo_rbzk_s0_a7/r1549.pt`, setup rbzk, 250 rounds from A6): our dev 290/400 (A6 299,
+A4 313), Shin suite strict 351/600 (A6 370), Shin's rule 488/600 (A6 489). FAILED the rule on
+both parts; no significant change vs A6 (p 0.20 to 1.0). The filter layer barely moved: largest
+weight 0.0027 (norm 0.087) -> PPO alone is too slow to teach new inputs.
+
+**Decision (his, 6 Dec): "A...v8"** = full restart from teacher demonstrations with the filter
+inputs (upgraded teacher first). V7 notes end here; continue in `v8/NOTES_V8.md`. One-page state:
+`PROJECT_STATUS.md` (repo root).
