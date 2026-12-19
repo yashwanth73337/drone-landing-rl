@@ -1,0 +1,31 @@
+=== teacher pid_cam_kp1_vd0.6, dev seeds 40000+, student rules, SETUP v8 (V8) (2000 flights) ===
+                safe             95% interval  failures
+random      358/500   71.6 % ( 67.5 to  75.4)  {'lost': 124, 'tip_over': 17, 'crash_ground': 1}
+straight    388/500   77.6 % ( 73.7 to  81.0)  {'lost': 112}
+wave        106/500   21.2 % ( 17.8 to  25.0)  {'tip_over': 28, 'lost': 207, 'timeout': 159}
+corners     224/500   44.8 % ( 40.5 to  49.2)  {'lost': 274, 'tip_over': 1, 'crash_ground': 1}
+ALL        1076/2000  53.8 % ( 51.6 to  56.0)  {'lost': 717, 'tip_over': 46, 'crash_ground': 2, 'timeout': 159}
+by pad top speed:
+0-3 m/s     310/319   97.2 % ( 94.7 to  98.5)  {'timeout': 5, 'tip_over': 4}
+3-6 m/s     441/747   59.0 % ( 55.5 to  62.5)  {'lost': 154, 'tip_over': 15, 'timeout': 137}
+6-9 m/s     325/934   34.8 % ( 31.8 to  37.9)  {'lost': 563, 'tip_over': 27, 'crash_ground': 2, 'timeout': 17}
+landed by: {'drop': 1055, 'touch_detect': 67}  (drop = motors cut by the student's drop)
+impact of safe landings: mean 0.58, max 0.86 m/s
+drop presses 1697, shield blocks 642; flights with a press 1078
+blind-climb rule: on in 527 flights (603 times, 5533 decisions); drop presses removed 2
+marker seen: 67 % of steps; flight time median 15.0 s
+three rules: Shin = first contact on the pad top (their success); Shin+soft = and impact <= 1 m/s; ours = strict referee
+                  n                      Shin                 Shin+soft                      ours
+random          500   376  75.2 % (71.2- 78.8)   376  75.2 % (71.2- 78.8)   358  71.6 % (67.5- 75.4)
+straight        500   388  77.6 % (73.7- 81.0)   388  77.6 % (73.7- 81.0)   388  77.6 % (73.7- 81.0)
+wave            500   185  37.0 % (32.9- 41.3)   185  37.0 % (32.9- 41.3)   106  21.2 % (17.8- 25.0)
+corners         500   225  45.0 % (40.7- 49.4)   225  45.0 % (40.7- 49.4)   224  44.8 % (40.5- 49.2)
+ALL            2000  1174  58.7 % (56.5- 60.8)  1174  58.7 % (56.5- 60.8)  1076  53.8 % (51.6- 56.0)
+first contact: {'top': 1174, 'None': 824, 'ground': 2}
+by start (Check 2):  n   safe  lost  timeout   (lost: median blind at end, s)
+  height 0-4 m     1312   683   498      99   (6.8)
+  height 4-6 m      688   393   219      60   (7.7)
+  |yaw| 0-20 deg   2000  1076   717     159   (7.1)
+  pad start 0-3     392   377     1       5   (8.2)
+  pad start 3-6     767   453   161     137   (8.0)
+  pad start 6-9     841   246   555      17   (6.5)

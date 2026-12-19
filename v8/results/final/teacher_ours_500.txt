@@ -1,0 +1,31 @@
+=== teacher v8kfa, dev seeds 40000+, student rules, SETUP v8 (V8) (2000 flights) ===
+                safe             95% interval  failures
+random      497/500   99.4 % ( 98.3 to  99.8)  {'tip_over': 2, 'timeout': 1}
+straight    495/500   99.0 % ( 97.7 to  99.6)  {'timeout': 3, 'lost': 2}
+wave        495/500   99.0 % ( 97.7 to  99.6)  {'tip_over': 2, 'timeout': 2, 'lost': 1}
+corners     499/500   99.8 % ( 98.9 to 100.0)  {'not_still': 1}
+ALL        1986/2000  99.3 % ( 98.8 to  99.6)  {'tip_over': 4, 'timeout': 6, 'lost': 3, 'not_still': 1}
+by pad top speed:
+0-3 m/s     321/321  100.0 % ( 98.8 to 100.0)  {}
+3-6 m/s     758/760   99.7 % ( 99.0 to  99.9)  {'tip_over': 1, 'not_still': 1}
+6-9 m/s     907/919   98.7 % ( 97.7 to  99.3)  {'tip_over': 3, 'timeout': 6, 'lost': 3}
+landed by: {'drop': 1854, 'touch_detect': 137}  (drop = motors cut by the student's drop)
+impact of safe landings: mean 0.64, max 0.80 m/s
+drop presses 4125, shield blocks 2271; flights with a press 1905
+blind-climb rule: on in 4 flights (4 times, 31 decisions); drop presses removed 0
+marker seen: 95 % of steps; flight time median 12.1 s
+three rules: Shin = first contact on the pad top (their success); Shin+soft = and impact <= 1 m/s; ours = strict referee
+                  n                      Shin                 Shin+soft                      ours
+random          500   500 100.0 % (99.2-100.0)   500 100.0 % (99.2-100.0)   497  99.4 % (98.3- 99.8)
+straight        500   495  99.0 % (97.7- 99.6)   495  99.0 % (97.7- 99.6)   495  99.0 % (97.7- 99.6)
+wave            500   497  99.4 % (98.3- 99.8)   497  99.4 % (98.3- 99.8)   495  99.0 % (97.7- 99.6)
+corners         500   500 100.0 % (99.2-100.0)   500 100.0 % (99.2-100.0)   499  99.8 % (98.9-100.0)
+ALL            2000  1992  99.6 % (99.2- 99.8)  1992  99.6 % (99.2- 99.8)  1986  99.3 % (98.8- 99.6)
+first contact: {'top': 1992, 'None': 8}
+by start (Check 2):  n   safe  lost  timeout   (lost: median blind at end, s)
+  height 0-4 m     1312  1304     2       3   (38.8)
+  height 4-6 m      688   682     1       3   (45.1)
+  |yaw| 0-20 deg   2000  1986     3       6   (45.1)
+  pad start 0-3     392   392     0       0   (nan)
+  pad start 3-6     767   765     0       0   (nan)
+  pad start 6-9     841   829     3       6   (45.1)
