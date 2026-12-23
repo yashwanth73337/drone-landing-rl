@@ -701,3 +701,26 @@ V8 loader and env, any path, eval_v8 file names; all flights reproduced the dev 
   pictures differently: other start tries, other impacts); films must be made on the laptop.
 - Filming only reads and renders (hooks after each physics step). Test: the final test loop and
   the film give the same record (end-to-end test, MATCH). Tests: v8/tests/test_v8_film.py (5).
+
+### 2026-12-22 to 23: BC student on the final seeds (added after the final test; his OK 23 Dec)
+- Why: a pipeline row for the paper (BC -> DAgger -> PPO). The BC student (round 0,
+  v8/results/runs/v8_bc/last.pt, saved 7 Dec, unchanged since) was NOT in the 10 Dec final test.
+  It was flown later on the SAME final flights, with the same command as final_test_v8.sh
+  (eval_v8, seeds 40000+ / 41000+, 500 per path, 8 workers). final_test_v8.sh is unchanged.
+  Files: v8/results/final/bc_ours_500.* and bc_shin_500.*. Say in the paper that it was tested later.
+
+| Rule | Our 4 paths (2000) | Shin's 6 (3000) |
+|---|---|---|
+| strict | 739 = 37.0 % (34.9-39.1) | 344 = 11.5 % (10.4-12.7) |
+| Shin's rule | 1301 = 65.0 % | 1270 = 42.3 % |
+| Shin + soft | 1287 = 64.3 % | 1254 = 41.8 % |
+
+- Per path, strict: random 38.4, straight 57.8, wave (left-right) 30.4, corners 21.2; shin_rw 13.4,
+  straight 2.0, speed wave 0.6, circle 19.4, zigzag 8.2, U-turn 25.2. Shin's 5 never-trained: 277/2500
+  = 11.1 %.
+- Failures, ours: lost 922, timeout 173, crash on pad 82, slide 43, ground 29, tip-over 11, not still 1.
+  Shin's: timeout 1207, lost 1203, crash on pad 150, slide 43, ground 29, tip-over 19, not still 4, hard 1.
+- Landed by touch detector 695 / drop 117 (ours); 404 / 29 (Shin's). Median flight time 22.8 s / 26.6 s.
+- Reading: matches dev (152/400 = 38.0 %). BC is below the camera PID (53.8 % / 37.2 %). DAgger is the
+  big step (37.0 -> 97.2 %; 11.5 -> 68.3 %); PPO adds on Shin's paths (68.3 -> 79.6 %). BC mostly
+  loses the pad (the copying gap). Paired test vs r10 not computed yet (needs the jsonl files).

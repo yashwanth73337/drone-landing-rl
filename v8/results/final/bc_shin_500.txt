@@ -1,0 +1,38 @@
+=== v8/results/runs/v8_bc/last.pt, dev seeds 41000+, student rules, SHIN SUITE (test only), SETUP v8 (V8) (3000 flights) ===
+                safe             95% interval  failures
+shin_rw      67/500   13.4 % ( 10.7 to  16.7)  {'lost': 263, 'tip_over': 6, 'crash_platform': 46, 'timeout': 100, 'not_still': 4, 'slide_off': 8, 'crash_ground': 5, 'hard_landing': 1}
+shin_strai   10/500    2.0 % (  1.1 to   3.6)  {'timeout': 429, 'lost': 54, 'crash_platform': 6, 'crash_ground': 1}
+shin_wave     3/500    0.6 % (  0.2 to   1.7)  {'lost': 263, 'timeout': 203, 'crash_ground': 7, 'crash_platform': 21, 'tip_over': 1, 'slide_off': 2}
+shin_circl   97/500   19.4 % ( 16.2 to  23.1)  {'timeout': 200, 'lost': 145, 'crash_platform': 41, 'crash_ground': 6, 'tip_over': 3, 'slide_off': 8}
+shin_zigza   41/500    8.2 % (  6.1 to  10.9)  {'lost': 305, 'slide_off': 13, 'timeout': 110, 'crash_ground': 9, 'tip_over': 8, 'crash_platform': 14}
+shin_uturn  126/500   25.2 % ( 21.6 to  29.2)  {'slide_off': 12, 'lost': 173, 'crash_platform': 22, 'timeout': 165, 'crash_ground': 1, 'tip_over': 1}
+ALL         344/3000  11.5 % ( 10.4 to  12.7)  {'lost': 1203, 'tip_over': 19, 'crash_platform': 150, 'timeout': 1207, 'not_still': 4, 'slide_off': 43, 'crash_ground': 29, 'hard_landing': 1}
+by pad top speed:
+0-3 m/s      22/41    53.7 % ( 38.7 to  67.9)  {'tip_over': 2, 'not_still': 1, 'lost': 10, 'crash_platform': 2, 'slide_off': 1, 'timeout': 2, 'hard_landing': 1}
+3-6 m/s     254/1152  22.0 % ( 19.7 to  24.5)  {'lost': 399, 'crash_platform': 79, 'timeout': 379, 'tip_over': 5, 'crash_ground': 10, 'slide_off': 25, 'not_still': 1}
+6-9 m/s      68/1807   3.8 % (  3.0 to   4.7)  {'lost': 794, 'crash_platform': 69, 'timeout': 826, 'slide_off': 17, 'not_still': 2, 'crash_ground': 19, 'tip_over': 12}
+landed by: {'touch_detect': 404, 'drop': 29}  (drop = motors cut by the student's drop)
+impact of safe landings: mean 0.30, max 0.75 m/s
+drop presses 52, shield blocks 23; flights with a press 46
+blind-climb rule: on in 2634 flights (6248 times, 65973 decisions); drop presses removed 1
+marker seen: 73 % of steps; flight time median 26.6 s
+three rules: Shin = first contact on the pad top (their success); Shin+soft = and impact <= 1 m/s; ours = strict referee
+                  n                      Shin                 Shin+soft                      ours
+shin_rw         500   305  61.0 % (56.7- 65.2)   299  59.8 % (55.4- 64.0)    67  13.4 % (10.7- 16.7)
+shin_straight   500    21   4.2 % ( 2.8-  6.3)    21   4.2 % ( 2.8-  6.3)    10   2.0 % ( 1.1-  3.6)
+shin_wave       500   101  20.2 % (16.9- 23.9)    99  19.8 % (16.5- 23.5)     3   0.6 % ( 0.2-  1.7)
+shin_circle     500   348  69.6 % (65.4- 73.5)   344  68.8 % (64.6- 72.7)    97  19.4 % (16.2- 23.1)
+shin_zigzag     500   200  40.0 % (35.8- 44.4)   197  39.4 % (35.2- 43.7)    41   8.2 % ( 6.1- 10.9)
+shin_uturn      500   295  59.0 % (54.6- 63.2)   294  58.8 % (54.4- 63.0)   126  25.2 % (21.6- 29.2)
+ALL            3000  1270  42.3 % (40.6- 44.1)  1254  41.8 % (40.0- 43.6)   344  11.5 % (10.4- 12.7)
+first contact: {'top': 1270, 'None': 1671, 'side': 47, 'ground': 12}
+by start (Check 2):  n   safe  lost  timeout   (lost: median blind at end, s)
+  height 0-4 m     1044   122   448     389   (7.4)
+  height 4-6 m     1044   126   409     424   (7.5)
+  height 6-9 m      912    96   346     394   (7.4)
+  |yaw| 0-20 deg   1080   133   429     433   (7.4)
+  |yaw| 20-40 deg   990   116   372     414   (7.4)
+  |yaw| 40-60 deg   930    95   402     360   (7.5)
+  pad start 0-3     183    40    87      32   (7.4)
+  pad start 3-6    1185   240   426     396   (8.0)
+  pad start 6-9    1632    64   690     779   (6.9)

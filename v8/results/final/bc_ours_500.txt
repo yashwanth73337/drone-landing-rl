@@ -1,0 +1,31 @@
+=== v8/results/runs/v8_bc/last.pt, dev seeds 40000+, student rules, SETUP v8 (V8) (2000 flights) ===
+                safe             95% interval  failures
+random      192/500   38.4 % ( 34.2 to  42.7)  {'lost': 235, 'crash_platform': 29, 'crash_ground': 5, 'timeout': 27, 'slide_off': 10, 'tip_over': 2}
+straight    289/500   57.8 % ( 53.4 to  62.1)  {'lost': 119, 'timeout': 56, 'crash_platform': 14, 'crash_ground': 6, 'slide_off': 14, 'tip_over': 2}
+wave        152/500   30.4 % ( 26.5 to  34.6)  {'lost': 250, 'crash_platform': 23, 'timeout': 58, 'slide_off': 7, 'crash_ground': 6, 'tip_over': 4}
+corners     106/500   21.2 % ( 17.8 to  25.0)  {'lost': 318, 'timeout': 32, 'crash_ground': 12, 'crash_platform': 16, 'tip_over': 3, 'slide_off': 12, 'not_still': 1}
+ALL         739/2000  37.0 % ( 34.9 to  39.1)  {'lost': 922, 'crash_platform': 82, 'crash_ground': 29, 'timeout': 173, 'slide_off': 43, 'tip_over': 11, 'not_still': 1}
+by pad top speed:
+0-3 m/s     202/291   69.4 % ( 63.9 to  74.4)  {'crash_ground': 5, 'lost': 55, 'crash_platform': 15, 'timeout': 8, 'tip_over': 1, 'slide_off': 5}
+3-6 m/s     293/750   39.1 % ( 35.6 to  42.6)  {'crash_ground': 8, 'lost': 379, 'crash_platform': 37, 'slide_off': 18, 'timeout': 11, 'tip_over': 4}
+6-9 m/s     244/959   25.4 % ( 22.8 to  28.3)  {'lost': 488, 'crash_platform': 30, 'timeout': 154, 'crash_ground': 16, 'slide_off': 20, 'tip_over': 6, 'not_still': 1}
+landed by: {'touch_detect': 695, 'drop': 117}  (drop = motors cut by the student's drop)
+impact of safe landings: mean 0.27, max 0.73 m/s
+drop presses 168, shield blocks 51; flights with a press 149
+blind-climb rule: on in 1546 flights (5592 times, 52448 decisions); drop presses removed 5
+marker seen: 71 % of steps; flight time median 22.8 s
+three rules: Shin = first contact on the pad top (their success); Shin+soft = and impact <= 1 m/s; ours = strict referee
+                  n                      Shin                 Shin+soft                      ours
+random          500   344  68.8 % (64.6- 72.7)   342  68.4 % (64.2- 72.3)   192  38.4 % (34.2- 42.7)
+straight        500   367  73.4 % (69.4- 77.1)   364  72.8 % (68.7- 76.5)   289  57.8 % (53.4- 62.1)
+wave            500   302  60.4 % (56.0- 64.6)   300  60.0 % (55.6- 64.2)   152  30.4 % (26.5- 34.6)
+corners         500   288  57.6 % (53.2- 61.9)   281  56.2 % (51.8- 60.5)   106  21.2 % (17.8- 25.0)
+ALL            2000  1301  65.0 % (62.9- 67.1)  1287  64.3 % (62.2- 66.4)   739  37.0 % (34.9- 39.1)
+first contact: {'top': 1301, 'None': 661, 'ground': 12, 'side': 26}
+by start (Check 2):  n   safe  lost  timeout   (lost: median blind at end, s)
+  height 0-4 m     1312   489   611     111   (8.3)
+  height 4-6 m      688   250   311      62   (8.1)
+  |yaw| 0-20 deg   2000   739   922     173   (8.2)
+  pad start 0-3     392   236   107      13   (8.1)
+  pad start 3-6     767   288   398      15   (8.4)
+  pad start 6-9     841   215   417     145   (8.0)
