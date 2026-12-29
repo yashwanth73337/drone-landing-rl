@@ -1,0 +1,31 @@
+=== teacher rules_cam, dev seeds 40000+, student rules, SETUP v8 (V8) (2000 flights) ===
+                safe             95% interval  failures
+random      444/500   88.8 % ( 85.7 to  91.3)  {'lost': 48, 'tip_over': 7, 'crash_platform': 1}
+straight    439/500   87.8 % ( 84.6 to  90.4)  {'lost': 61}
+wave        429/500   85.8 % ( 82.5 to  88.6)  {'lost': 68, 'timeout': 3}
+corners     389/500   77.8 % ( 74.0 to  81.2)  {'lost': 109, 'crash_platform': 1, 'tip_over': 1}
+ALL        1701/2000  85.0 % ( 83.4 to  86.5)  {'lost': 286, 'tip_over': 8, 'crash_platform': 2, 'timeout': 3}
+by pad top speed:
+0-3 m/s     322/322  100.0 % ( 98.8 to 100.0)  {}
+3-6 m/s     734/757   97.0 % ( 95.5 to  98.0)  {'lost': 15, 'tip_over': 3, 'crash_platform': 2, 'timeout': 3}
+6-9 m/s     645/921   70.0 % ( 67.0 to  72.9)  {'lost': 271, 'tip_over': 5}
+landed by: {'drop': 1513, 'touch_detect': 196}  (drop = motors cut by the student's drop)
+impact of safe landings: mean 0.60, max 0.79 m/s
+drop presses 3548, shield blocks 2035; flights with a press 1594
+blind-climb rule: on in 26 flights (32 times, 232 decisions); drop presses removed 2
+marker seen: 84 % of steps; flight time median 11.3 s
+three rules: Shin = first contact on the pad top (their success); Shin+soft = and impact <= 1 m/s; ours = strict referee
+                  n                      Shin                 Shin+soft                      ours
+random          500   454  90.8 % (87.9- 93.0)   454  90.8 % (87.9- 93.0)   444  88.8 % (85.7- 91.3)
+straight        500   439  87.8 % (84.6- 90.4)   439  87.8 % (84.6- 90.4)   439  87.8 % (84.6- 90.4)
+wave            500   431  86.2 % (82.9- 88.9)   431  86.2 % (82.9- 88.9)   429  85.8 % (82.5- 88.6)
+corners         500   392  78.4 % (74.6- 81.8)   392  78.4 % (74.6- 81.8)   389  77.8 % (74.0- 81.2)
+ALL            2000  1716  85.8 % (84.2- 87.3)  1716  85.8 % (84.2- 87.3)  1701  85.0 % (83.4- 86.5)
+first contact: {'top': 1716, 'None': 284}
+by start (Check 2):  n   safe  lost  timeout   (lost: median blind at end, s)
+  height 0-4 m     1312  1115   188       0   (4.9)
+  height 4-6 m      688   586    98       3   (4.8)
+  |yaw| 0-20 deg   2000  1701   286       3   (4.9)
+  pad start 0-3     392   390     0       0   (nan)
+  pad start 3-6     767   741    17       3   (6.1)
+  pad start 6-9     841   570   269       0   (4.8)

@@ -724,3 +724,37 @@ V8 loader and env, any path, eval_v8 file names; all flights reproduced the dev 
 - Reading: matches dev (152/400 = 38.0 %). BC is below the camera PID (53.8 % / 37.2 %). DAgger is the
   big step (37.0 -> 97.2 %; 11.5 -> 68.3 %); PPO adds on Shin's paths (68.3 -> 79.6 %). BC mostly
   loses the pad (the copying gap). Paired test vs r10 not computed yet (needs the jsonl files).
+
+### 2026-12-26: static tip-over test (v8/scripts/tip_angle.py)
+- Drone with motors off on a still pad, put down with a tilt. It recovers from 27 degrees and falls
+  over from 28 degrees, sideways and forward. The strict limit stays 30 degrees.
+
+### 2026-12-29: Teacher camera (rules_cam) on the final seeds (added after the final test)
+- Why: a reviewer can ask "why learn, if the teacher's rules could use the camera?". The rules are
+  TeacherV8, unchanged. Pad position, velocity and acceleration all come from the Kalman filter, the
+  drone's own state from env.own(). Nothing was tuned for it. It never taught the student.
+- Tool: v8/scripts/final_rules_cam_v8.py. Same final flights (seeds 40000+ / 41000+, 500 per path),
+  same onboard rules and referee, flown once on the laptop.
+  Files: v8/results/final/rules_cam_ours_500.* and rules_cam_shin_500.*
+
+| Rule | Our 4 paths (2000) | Shin's 6 (3000) |
+|---|---|---|
+| strict | 1701 = 85.1 % (83.4-86.5) | 1677 = 55.9 % (54.1-57.7) |
+| Shin's rule | 1716 = 85.8 % | 2428 = 80.9 % |
+
+- Per path, strict: random 88.8, straight 87.8, wave (left-right) 85.8, corners 77.8; shin_rw 36.8,
+  straight 80.6, speed wave 0.8, circle 98.2, zigzag 19.6, U-turn 99.4.
+- Failures, ours: lost 286, tip-over 8, timeout 3, crash on pad 2. Shin's: timeout 797, lost 415,
+  crash on pad 60, tip-over 30, slide 8, ground 7, not still 5, hard 1.
+- By pad speed (straight + left-right): 7-8 m/s 95/127 = 74.8 % (PPO-c 374/381 = 98.2 %); 8-9 m/s
+  47/129 = 36.4 % (PPO-c 324/387 = 83.7 %).
+- Paired (strict): PPO-c is better in every seed on both sets (p < 1e-47). Teacher camera is clearly
+  better only on circle (98.2 vs 93.7, p < 0.006 per seed); U-turn no clear difference.
+- Reading: this is the strongest baseline with the same camera. The same rules lose 14 points on our
+  paths when the true pad state is taken away. The rules must not be changed after this run.
+
+### 2026-12-29: figures from the laptop
+- v8/scripts/trace_v8.py flies two final flights again (PPO-c seed 0, zigzag 41372 safe, 41010
+  tip-over; both MATCH the final record). v8/scripts/plot_landing_figure.py draws them.
+- v8/scripts/plot_pad_figures.py draws the pad and one camera picture (teacher flight, straight,
+  tuning seed 37003, not a final seed).

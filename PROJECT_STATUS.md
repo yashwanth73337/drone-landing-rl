@@ -1,17 +1,18 @@
 # Project status (read this first in every new chat)
 
-Last update: **19 Dec 2026**. Owner: Ch. Yashwanth Kumar (2025AIM1003, IIT Ropar MTech AI);
+Last update: **29 Dec 2026**. Owner: Ch. Yashwanth Kumar (2025AIM1003, IIT Ropar MTech AI);
 supervisor Dr. Shashi Shekhar Jha. Goal: vision-only drone (S500, gimbal camera) landing on a
 fast, turning platform (PyBullet). Paper for AIR, last date 31 Dec 2026.
 
 **State: experiments are finished.** The V8 final test ran once on 10 Dec (fresh seeds); films of
-final-test flights were made on 19 Dec. Next: write the AIR paper.
+final-test flights were made on 19 Dec. BC (23 Dec) and Teacher camera (29 Dec) flew the same final
+flights later, with nothing tuned. The AIR paper is written (its text is kept outside this repo).
 
 | File | What |
 |---|---|
 | `PROJECT_STATUS.md` (this file) | one-page state |
 | **`PROJECT_FULL_NOTES.md`** | **the whole project in one file: history, method, seeds, all final results, claims, disclosures, paper plan, how to run** |
-| `v8/NOTES_V8.md` | V8 decisions and day-by-day log (6 to 19 Dec) |
+| `v8/NOTES_V8.md` | V8 decisions and day-by-day log (6 to 29 Dec) |
 | `v7/NOTES_V7.md` | V7 log (19 Nov to 6 Dec) |
 | claude.ai project | `claude/PROJECT_FULL_NOTES_2026-12-19.md`, `claude/V8_FINAL_TABLES_2026-12-11.md`, `claude/AIR_PAPER_PROMPT_2026-12-19.md` |
 
@@ -21,6 +22,7 @@ final-test flights were made on 19 Dec. Next: write the AIR paper.
 |---|---|---|
 | Our 4 paths (seeds 40000-40499, 2000 flights per seed, 60 s) | **97.3 %** (95.9 % at 30 s) | 98.6 % |
 | Shin's 6 scenarios (seeds 41000-41499, 3000 flights per seed, 30 s) | **79.6 %** | **99.6 %** (Shin et al. report 55.0 to 98.8 %) |
+| Teacher camera (the teacher's rules with the same camera) | 85.1 % / 55.9 % | 85.8 % / 80.9 % |
 | PID with the same camera | 53.8 % / 37.2 % | 58.7 % / 42.2 % |
 
 Touching is not landing: 8966 Shin-rule successes, 7163 strict-safe (speed wave 507 of 1496).
@@ -34,7 +36,7 @@ Touching is not landing: 8966 Shin-rule successes, 7163 strict-safe (speed wave 
 | Teacher (privileged) | `v8kfa` (code, `v8/experts/teacher_v8.py`) |
 | PID baselines | `pid_cam_kp1_vd0.6`, `pid_true_kp1_vd0.6` (code, `v8/baselines/pid_v8.py`) |
 
-Final result files: `v8/results/final/` (14 jsonl + tables). Videos: `v8/results/videos/`.
+Final result files: `v8/results/final/` (18 jsonl + tables). Videos: `v8/results/videos/`.
 
 ## Working rules (agreed with Yashwanth)
 
