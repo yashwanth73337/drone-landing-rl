@@ -97,4 +97,83 @@ def test_refuses_existing_round(chain):
 def test_rounds_script_text():
     s = open(os.path.join("v8", "scripts", "dagger_rounds_v8.sh")).read()
     assert "set -euo pipefail" in s and "--epochs 8" in s and "--stop-check" in s
-    assert "v8/results/runs/v8_bc/last.pt" in s.replace("$R", "v8/results")
+
+
+def _script_commands(tmp_path, args, stop_at=None):
+    """Run the rounds script with a stand-in `python` that only writes down its arguments."""
+    import subprocess
+    script = os.path.abspath(os.path.join("v8", "scripts", "dagger_rounds_v8.sh"))
+    bin_, log = tmp_path / "bin", tmp_path / "log.txt"
+    bin_.mkdir(exist_ok=True)
+    log.write_text("")
+    stub = bin_ / "python"
+    stub.write_text(f'#!/bin/bash\necho "$*" >> "{log}"\n'
+                    f'[[ "$*" == *"--stop-check {stop_at} "* ]] && exit 3\nexit 0\n')
+    stub.chmod(0o755)
+    p = subprocess.run(["bash", script, *args], cwd=tmp_path, capture_output=True, text=True,
+                       env=dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}"))
+    return p, log.read_text().splitlines()
+
+
+def test_rounds_script_commands_seed_0(tmp_path):
+    """Seed 0: the commands of the first version (7 Dec), plus '--seed 0' (the default)."""
+    p, cmds = _script_commands(tmp_path, ["1", "3"], stop_at=2)
+    assert p.returncode == 0 and "STOP after round 2" in p.stdout
+    R = "v8/results"
+    want = []
+    for r, prev in ((1, "v8_bc"), (2, "v8_r1")):
+        data = " ".join([f"{R}/bc_data"] + [f"{R}/dagger_data/r{k}" for k in range(1, r + 1)])
+        want += [f"-m v8.scripts.dagger_collect_v8 --ckpt {R}/runs/{prev}/last.pt --round {r} --workers 6 --seed 0",
+                 f"-m v7.scripts.build_data_v7 --src {R}/dagger/r{r} --dst {R}/dagger_data/r{r}",
+                 f"-m v8.scripts.train_bc_v8 --name v8_r{r} --init {R}/runs/{prev}/last.pt --epochs 8 --seed 0 "
+                 f"--data {data}",
+                 f"-m v8.scripts.eval_v8 --ckpt {R}/runs/v8_r{r}/last.pt --n 100 --workers 4",
+                 f"-m v8.scripts.dagger_collect_v8 --stop-check {r} --seed 0"]
+    assert cmds == want
+
+
+def test_rounds_script_commands_seed_1(tmp_path):
+    """Seed 1: refuses to start without its own finished BC; then touches no folder of seed 0."""
+    p, cmds = _script_commands(tmp_path, ["1", "2", "1"])
+    assert p.returncode == 2 and cmds == [] and "run BC of seed 1" in p.stdout
+    bc = tmp_path / "v8" / "results" / "runs" / "v8_seed1_bc"
+    bc.mkdir(parents=True)
+    for f in ("last.pt", "dev_last_100_v8.txt"):
+        (bc / f).write_text("x")
+    p, cmds = _script_commands(tmp_path, ["1", "2", "1"])
+    assert p.returncode == 0 and len(cmds) == 10
+    assert cmds[0].startswith("-m v8.scripts.dagger_collect_v8 --ckpt v8/results/runs/v8_seed1_bc/last.pt")
+    assert all("--seed 1" in c for c in cmds if "dagger_collect" in c or "train_bc" in c)
+    words = " ".join(cmds).split()
+    assert {w for w in words if w.startswith("v8/results/")} == {
+        "v8/results/bc_data", "v8/results/runs/v8_seed1_bc/last.pt", "v8/results/runs/v8_seed1_r1/last.pt",
+        "v8/results/runs/v8_seed1_r2/last.pt", "v8/results/dagger_seed1/r1", "v8/results/dagger_seed1/r2",
+        "v8/results/dagger_data_seed1/r1", "v8/results/dagger_data_seed1/r2"}
+
+
+def test_training_seed_names_and_flight_seeds():
+    """1 Jan 2027, three chains: seed 0 as before; seeds 1, 2 have their own folders and flights."""
+    from v8.scripts import dagger_collect_v8 as D
+    from v8.scripts.train_ppo_v8 import train_seed
+    assert D.flight_seed0() == D.flight_seed0(0) == 950000
+    assert D.dagger_dir(0) == os.path.join("v8", "results", "dagger")
+    assert [D.run_name(k) for k in (0, 1, 10)] == ["v8_bc", "v8_r1", "v8_r10"]
+    assert D.flight_seed0(1) + D.episode_id(1, 0) == 10960000
+    assert D.flight_seed0(2) + D.episode_id(10, 299) == 21050299
+    assert D.dagger_dir(1) == os.path.join("v8", "results", "dagger_seed1")
+    assert [D.run_name(k, 1) for k in (0, 1, 10)] == ["v8_seed1_bc", "v8_seed1_r1", "v8_seed1_r10"]
+    used = [(s * 10_000_000 + 960000, s * 10_000_000 + 1050299) for s in (0, 1, 2)]       # DAgger
+    used += [(train_seed(0, 0, s), train_seed(11, 99_999, s)) for s in (0, 1, 2)]         # PPO
+    used += [(30000, 41499), (900000, 901199)]                                            # tests, demos
+    used.sort()
+    assert all(a[1] < b[0] for a, b in zip(used, used[1:]))
+
+
+def test_collect_training_seed_1(chain):
+    from v8.scripts.dagger_collect_v8 import main as collect
+    out = str(chain / "dagger_seed1" / "r1")
+    assert collect(["--ckpt", str(chain / "runs" / "bc" / "last.pt"), "--round", "1", "--flights", "2",
+                    "--workers", "2", "--seed", "1", "--out", out]) == 0
+    rows = list(csv.DictReader(open(os.path.join(out, "flights.csv"))))
+    assert [int(r["seed"]) for r in rows] == [10960000, 10960001]
+    assert [int(r["ep"]) for r in rows] == [10000, 10001]              # the ids stay the same

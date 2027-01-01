@@ -758,3 +758,17 @@ V8 loader and env, any path, eval_v8 file names; all flights reproduced the dev 
   tip-over; both MATCH the final record). v8/scripts/plot_landing_figure.py draws them.
 - v8/scripts/plot_pad_figures.py draws the pad and one camera picture (teacher flight, straight,
   tuning seed 37003, not a final seed).
+
+### 2027-01-01: three complete seeds (BC -> DAgger -> PPO), seed option, BC of seed 1
+- Decided: three complete chains. Seed 0 = v8_bc, v8_r10, v8_ppo_c. Seeds 1 and 2 have their own BC,
+  DAgger and PPO. Same teacher, same 999 landings. Only the seed changes. All seeds are reported.
+- Rule for a PPO run that fails one of its two checks (fixed before the new runs): its last model is
+  reported anyway, with the number of runs that passed. This replaces the 9 Dec fallback to DAgger.
+- Code: dagger_collect_v8.py has --seed (flight seeds 950000 + 10,000,000 x seed + id), and
+  dagger_rounds_v8.sh has the seed as its third argument. Own folders: runs/v8_seed<S>_*,
+  dagger_seed<S>, dagger_data_seed<S>. Seed 0 is the default. Sandbox: 10 tests passed; the old and
+  the new collector gave the same 12 flights for seed 0 (every saved number).
+- BC of seed 1 (v8_seed1_bc, --seed 1, other settings as v8_bc): 20 epochs, 22 min.
+  Dev (our 400 flights, seeds 30000+): 130/400 safe = 32.5 % (28.1 to 37.2). Seed 0: 152 = 38.0 %.
+  Per path: random 35, straight 44, wave 28, corners 23. Failures: lost 174, timeout 62, crash on
+  pad 16, slide 10, ground 4, tip-over 3, not still 1.

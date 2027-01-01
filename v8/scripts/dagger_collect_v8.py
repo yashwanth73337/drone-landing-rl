@@ -26,6 +26,13 @@ paths are never used for a choice). Stop after 2 rounds in a row without a gain 
 dev result before them; at most 10 rounds. --stop-check R prints CONTINUE / STOP for round R
 (exit code 0 / 3), from the dev summaries of v8_bc (round 0) and v8_r1 .. v8_rR.
 
+Training seed (1 Jan 2027, three complete chains BC -> DAgger -> PPO): --seed S, default 0.
+  S = 0     everything as before: same folders, same flight seeds, same flights
+  S >= 1    flight seed = 950000 + 10,000,000 x S + id (S = 1, round 1: 10960000 to 10960299;
+            as PPO's 10,000,000 x --seed; no overlap with any other range); the episode ids stay
+            r x 10000 + i, so the paths and the validation split are the same in every chain
+            folders: v8/results/dagger_seed<S>/r<r>, runs/v8_seed<S>_bc, runs/v8_seed<S>_r<r>
+
 Run one round (v8/scripts/dagger_rounds_v8.sh runs collect -> build -> train -> dev):
   nohup python -m v8.scripts.dagger_collect_v8 --ckpt v8/results/runs/v8_bc/last.pt --round 1 \\
         > v8/results/dagger_r1_collect.log 2>&1 &
@@ -51,6 +58,7 @@ RESULTS = os.path.join("v8", "results")
 OUT = os.path.join(RESULTS, "dagger")
 SETUP = "v8"
 SEED0 = 950000
+SEED_PER_RUN = 10_000_000               # training seed S flies on SEED0 + S x this + id (as PPO)
 EP_PER_ROUND = 10000
 BETA = 0.2
 FLIGHTS = 300
@@ -63,6 +71,23 @@ MAX_ROUNDS = 10
 def episode_id(rnd, i):
     assert 1 <= rnd <= MAX_ROUNDS and 0 <= i < EP_PER_ROUND
     return rnd * EP_PER_ROUND + i
+
+
+def flight_seed0(train_seed=0):
+    """First flight seed of a training seed (0: 950000, as before)."""
+    assert 0 <= int(train_seed) < 10, train_seed
+    return SEED0 + SEED_PER_RUN * int(train_seed)
+
+
+def dagger_dir(train_seed=0):
+    """Folder of the recorded DAgger flights of a training seed (0: v8/results/dagger)."""
+    return OUT if int(train_seed) == 0 else f"{OUT}_seed{int(train_seed)}"
+
+
+def run_name(rnd, train_seed=0):
+    """Run folder of a round (round 0 = the copying student)."""
+    pre = "v8" if int(train_seed) == 0 else f"v8_seed{int(train_seed)}"
+    return f"{pre}_bc" if rnd == 0 else f"{pre}_r{rnd}"
 
 
 def mode_of(i):
@@ -119,7 +144,7 @@ def fly(env, model, teacher, ep, mode, beta=BETA, seed0=SEED0):
     return rec, row
 
 
-def worker(w, n_workers, rnd, flights, ckpt, out, renderer, q, beta, teacher_kind):
+def worker(w, n_workers, rnd, flights, ckpt, out, renderer, q, beta, teacher_kind, train_seed=0):
     import torch
     torch.set_num_threads(1)
     from v7.config import check_ckpt_setup
@@ -135,7 +160,8 @@ def worker(w, n_workers, rnd, flights, ckpt, out, renderer, q, beta, teacher_kin
     mine = [i for i in range(flights) if i % n_workers == w]
     try:
         for j, i in enumerate(mine):
-            rec, row = fly(env, model, teacher, episode_id(rnd, i), mode_of(i), beta=beta)
+            rec, row = fly(env, model, teacher, episode_id(rnd, i), mode_of(i), beta=beta,
+                           seed0=flight_seed0(train_seed))
             rows.append(row)
             for k in KEYS:
                 buf[k].extend(rec[k])
@@ -197,9 +223,8 @@ def summarize(rows, out, ckpt, rnd):
 
 
 # ---- stop rule ----------------------------------------------------------------------------
-def dev_file(rnd, runs=os.path.join(RESULTS, "runs")):
-    name = "v8_bc" if rnd == 0 else f"v8_r{rnd}"
-    return os.path.join(runs, name, "dev_last_100_v8.txt")
+def dev_file(rnd, runs=os.path.join(RESULTS, "runs"), train_seed=0):
+    return os.path.join(runs, run_name(rnd, train_seed), "dev_last_100_v8.txt")
 
 
 def dev_safe(path):
@@ -223,8 +248,8 @@ def stop_decision(dev):
     return "CONTINUE", "rule not met"
 
 
-def stop_check(rnd, runs=os.path.join(RESULTS, "runs")):
-    dev = [dev_safe(dev_file(k, runs)) for k in range(rnd + 1)]
+def stop_check(rnd, runs=os.path.join(RESULTS, "runs"), train_seed=0):
+    dev = [dev_safe(dev_file(k, runs, train_seed)) for k in range(rnd + 1)]
     best = int(np.argmax(dev))
     verdict, why = stop_decision(dev)
     print(f"[dag] dev safe /400 by round (0 = copying student): {dev}; best round {best} "
@@ -240,16 +265,19 @@ def main(argv=None):
     ap.add_argument("--flights", type=int, default=FLIGHTS)
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--renderer", choices=["egl", "tiny"], default="egl")
-    ap.add_argument("--out", default=None, help="default v8/results/dagger/r<round>")
+    ap.add_argument("--seed", type=int, default=0, choices=range(10), metavar="S",
+                    help="training seed of the chain (0 = as before); sets the flight seeds and the folders")
+    ap.add_argument("--out", default=None,
+                    help="default v8/results/dagger/r<round> (seed S >= 1: v8/results/dagger_seed<S>/r<round>)")
     ap.add_argument("--beta", type=float, default=BETA)
     ap.add_argument("--teacher", default=DEMO_TEACHER, choices=tuple(TEACHERS_V8))
     ap.add_argument("--stop-check", type=int, default=None, help="print CONTINUE / STOP after this round")
     a = ap.parse_args(argv)
     if a.stop_check is not None:
-        return 3 if stop_check(a.stop_check) == "STOP" else 0
+        return 3 if stop_check(a.stop_check, train_seed=a.seed) == "STOP" else 0
     assert a.ckpt and a.round, "--ckpt and --round are needed"
     assert 0.0 <= a.beta <= 1.0, a.beta
-    out = a.out or os.path.join(OUT, f"r{a.round}")
+    out = a.out or os.path.join(dagger_dir(a.seed), f"r{a.round}")
     if glob.glob(os.path.join(out, "dagger_*.npz")):
         raise SystemExit(f"{out} already has data; delete it first (rm -rf {out})")
     os.makedirs(out, exist_ok=True)
@@ -262,7 +290,7 @@ def main(argv=None):
     q = ctx.Queue()
     t0 = time.time()
     procs = [ctx.Process(target=worker, args=(w, a.workers, a.round, a.flights, a.ckpt, out, a.renderer, q,
-                                              a.beta, a.teacher))
+                                              a.beta, a.teacher, a.seed))
              for w in range(a.workers)]
     for pr in procs:
         pr.start()
