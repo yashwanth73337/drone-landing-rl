@@ -772,3 +772,13 @@ V8 loader and env, any path, eval_v8 file names; all flights reproduced the dev 
   Dev (our 400 flights, seeds 30000+): 130/400 safe = 32.5 % (28.1 to 37.2). Seed 0: 152 = 38.0 %.
   Per path: random 35, straight 44, wave 28, corners 23. Failures: lost 174, timeout 62, crash on
   pad 16, slide 10, ground 4, tip-over 3, not still 1.
+
+### 2027-01-02: PPO of seed 1 (v8_seed1_ppo_c), final test script for new seeds
+- `python -m v8.scripts.train_ppo_v8 --init v8/results/runs/v8_seed1_r7/last.pt --name v8_seed1_ppo_c
+  --seed 1 --ref-kl-target 3.2`: all 600 rounds, 1,843,200 steps, no guard stop. Settings as v8_ppo_c.
+- Check 1, our dev 400 (seeds 30000+): 388/400 = 97.0 % (limit 388): PASS. Random 97, straight 99,
+  wave 98, corners 94. Failures: tip-over 7, lost 4, not still 1.
+- Check 2, shin_rw 100 (seeds 35000+): v8_seed1_r7 50, v8_seed1_ppo_c 69, p < 0.05: PASS. Timeouts
+  35 -> 9, tip-overs 7 -> 12.
+- New: v8/scripts/final_test_seeds_v8.sh <seed> <best DAgger round> [workers]. Same final flights and
+  command as final_test_v8.sh (unchanged). Output v8/results/final/seed<S>_<bc|dagger|ppo>_*.
